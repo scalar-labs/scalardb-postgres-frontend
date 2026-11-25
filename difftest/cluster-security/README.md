@@ -1,10 +1,13 @@
 # Encryption and ABAC against a standalone ScalarDB Cluster node
 
-A Cluster node with authentication, encryption and attribute-based access control on, the frontend in
-cluster mode with `scalar.db.postgres.auth=userpass`, and the psql scenario in `run.sh` (32 checks):
+A Cluster node with authentication, encryption and attribute-based access control on, serving the
+PostgreSQL protocol itself on 15447 (the in-node frontend, see [cluster-auth](../cluster-auth/README.md#the-in-node-frontend)),
+and the psql scenario in `run.sh` (32 checks):
 `CREATE TABLE ... WITH (encrypted = '...')`, values stored as ciphertext, conditions, sorts and joins on
 encrypted columns evaluated in the frontend, and two users at different ABAC levels seeing and writing
-different rows of the same table. `results-20261015.txt` is a run.
+different rows of the same table. `results-20261015.txt` is a run of 2026-10-15, made with the standalone
+server in front of the node, which logged clients in through the Cluster client SDK until 3.21; the scenario
+has not been run against the in-node frontend yet.
 
 ## Setup
 
@@ -25,10 +28,9 @@ plain `node` module, which runs both features without a licence check.
    A dev server keeps its keys in memory: after a restart, enable transit again and recreate the
    database `clustersec`, since the data encrypted under the old keys cannot be read any more.
 3. The node (`./node.sh`, JDK 21), then, once it listens on 60053, the policy, users and table as the
-   superuser, and the frontend on 15447:
+   superuser, and the scenario against the node's PostgreSQL port, 15447:
    ```sh
    java -cp ../../server/build/libs/scalardb-postgres-frontend.jar:'sdk-classpath/lib/*' Setup.java admin.properties
-   ./frontend.sh
    ./run.sh
    ```
 

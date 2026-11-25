@@ -157,14 +157,6 @@ needs ScalarDB Cluster's privilege to create the namespace and the table; a supe
 write to that table can change how every table's columns are read. The frontend checks the session user's
 `CREATE` or `ALTER` privilege before DDL writes to the metadata table.
 
-The standalone server with `scalar.db.postgres.auth` set to `userpass` or `oidc_jwt` runs through the
-ScalarDB Cluster client SDK and has no such authority. There, `CREATE FRONTEND METADATA TABLES` also creates
-a service user named `scalardb_postgres_frontend` with a random password and a grant on that table only, and
-prints the two properties to add to the server's properties file, `scalar.db.postgres.metadata_user` and
-`scalar.db.postgres.metadata_password`. To change that password, run
-`ALTER USER scalardb_postgres_frontend PASSWORD '<NEW_PASSWORD>'` as a superuser, then update the property
-and restart the server.
-
 ## Encrypted columns
 
 When ScalarDB Cluster's encryption is enabled, name the columns to encrypt when you create a table:
@@ -192,7 +184,7 @@ not write that tag. The data tag column reads as text, such as `CONF::`, and can
 
 ## Without authentication
 
-When ScalarDB Cluster's authentication is disabled, or when the standalone server runs on ScalarDB core, the
+When ScalarDB Cluster's authentication is disabled, or with the standalone server, which runs on ScalarDB core, the
 frontend asks for no password, and every client has the full access of the ScalarDB user that the node or the
 server is configured with. `current_user` reports whatever name the client sent. Run the frontend this way
 only on a trusted network, and bind it to an internal address with `scalar.db.postgres.listen_address`.

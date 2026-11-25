@@ -20,14 +20,8 @@ import org.slf4j.LoggerFactory;
  * created from a properties file.
  *
  * <p>Usage: {@code java -jar scalardb-postgres-frontend-<version>.jar <scalardb.properties>
- * [port]}; the port defaults to 5432. With {@code scalar.db.postgres.auth} set to {@code userpass}
- * or {@code oidc_jwt} (one kind of secret per server; {@code auto}, both per connection, is for the
- * frontend in a Cluster node), clients log in as ScalarDB Cluster users: the transaction manager
- * must be {@code cluster}, the Cluster client SDK and its dependencies must be on the classpath
- * ({@code java -cp frontend.jar:'sdk-classpath/lib/*' ...Main}, see difftest/cluster-auth), TLS
- * must be configured with {@code scalar.db.postgres.ssl.cert} and {@code .key} unless {@code
- * scalar.db.postgres.ssl.require=false} allows plaintext for local testing, and no {@code
- * scalar.db.username} may be configured, so that nothing can run as anyone but the session's user.
+ * [port]}; the port defaults to 5432. It authenticates no one: logging clients in as users ({@code
+ * scalar.db.postgres.auth}) is for the frontend in a ScalarDB Cluster node, which has them.
  */
 public final class Main {
   private static final Logger logger = LoggerFactory.getLogger(Main.class);
@@ -51,17 +45,10 @@ public final class Main {
     // ScalarDB fetches 10 rows per round trip by default: under network latency, a scan of a few
     // hundred rows then costs tens of round trips (bench/README.md); 1000 rows is still small
     properties.putIfAbsent(DatabaseConfig.SCAN_FETCH_SIZE, "1000");
-    String auth;
     try {
-      auth = checkedAuth(properties);
-    } catch (IllegalArgumentException e) {
-      System.err.println(e.getMessage());
-      System.exit(1);
-      return;
-    }
-    try {
+      checkNoAuth(properties);
       checkBackendCollation(properties);
-    } catch (IllegalStateException e) {
+    } catch (IllegalArgumentException | IllegalStateException e) {
       System.err.println(e.getMessage());
       System.exit(1);
       return;
@@ -85,22 +72,16 @@ public final class Main {
       Timing.start(timing);
     }
     PostgresServer server = new PostgresServer(manager, admin, port, address);
-    if (!auth.equals("none")) {
-      server.setAuthenticator(new ClusterAuthenticator(factory.getTransactionAdmin()));
-    }
     server.configure(properties);
-    if (auth.equals("none") && (address == null || !address.isLoopbackAddress())) {
+    if (address == null || !address.isLoopbackAddress()) {
       logger.warn(
           "No authentication, and listening on {}: anyone who can reach port {} has full access as"
-              + " the configured ScalarDB user. Set scalar.db.postgres.listen_address=127.0.0.1 or"
-              + " turn on scalar.db.postgres.auth",
+              + " the configured ScalarDB user. Set scalar.db.postgres.listen_address=127.0.0.1, or"
+              + " run the frontend in a ScalarDB Cluster node to log clients in as users",
           address == null ? "every interface" : address.getHostAddress(),
           server.getPort());
     }
-    logger.info(
-        "Listening on port {}{}",
-        server.getPort(),
-        auth.equals("none") ? ", trusting every connection" : " with " + auth + " authentication");
+    logger.info("Listening on port {}, trusting every connection", server.getPort());
     server.serve();
   }
 
@@ -196,60 +177,18 @@ public final class Main {
   }
 
   /**
-   * {@code scalar.db.postgres.auth}, checked against what it needs: Cluster, TLS, and no configured
-   * user, so that a call outside a session fails rather than running as that user. Sets the Cluster
-   * SDK's auth settings to match, refusing ones configured otherwise.
+   * Refuses {@code scalar.db.postgres.auth} other than {@code none}: only ScalarDB Cluster has
+   * users, and the frontend logs clients in as them only inside a Cluster node.
    */
-  static String checkedAuth(Properties properties) {
+  static void checkNoAuth(Properties properties) {
     String auth =
         properties.getProperty("scalar.db.postgres.auth", "none").trim().toLowerCase(Locale.ROOT);
-    if (auth.equals("none")) {
-      return auth;
-    }
-    if (auth.equals("auto")) {
-      throw new IllegalArgumentException(
-          "scalar.db.postgres.auth=auto (a password or an OIDC token, per connection) needs the"
-              + " frontend in a ScalarDB Cluster node: the Cluster client SDK takes one auth type"
-              + " per client. Set userpass or oidc_jwt");
-    }
-    if (!auth.equals("userpass") && !auth.equals("oidc_jwt")) {
-      throw new IllegalArgumentException(
-          "scalar.db.postgres.auth must be none, userpass or oidc_jwt, not \"" + auth + "\"");
-    }
-    if (!"cluster".equalsIgnoreCase(properties.getProperty("scalar.db.transaction_manager", ""))) {
+    if (!auth.equals("none")) {
       throw new IllegalArgumentException(
           "scalar.db.postgres.auth="
               + auth
-              + " needs scalar.db.transaction_manager=cluster: only ScalarDB Cluster has users");
+              + " needs the frontend in a ScalarDB Cluster node: the standalone server"
+              + " authenticates no one. Remove the setting, or set it to none");
     }
-    if (properties.containsKey("scalar.db.username")
-        || properties.containsKey("scalar.db.password")) {
-      throw new IllegalArgumentException(
-          "With scalar.db.postgres.auth, leave scalar.db.username and scalar.db.password unset:"
-              + " every call runs as the session's user, and a configured user is what a call"
-              + " outside a session would silently run as");
-    }
-    if (properties.getProperty("scalar.db.postgres.ssl.cert") == null
-        && !"false"
-            .equalsIgnoreCase(properties.getProperty("scalar.db.postgres.ssl.require", ""))) {
-      throw new IllegalArgumentException(
-          "scalar.db.postgres.auth sends passwords: set scalar.db.postgres.ssl.cert and"
-              + " scalar.db.postgres.ssl.key, or scalar.db.postgres.ssl.require=false for local"
-              + " testing only");
-    }
-    // The SDK logs in only when told to, and reads only the holder of its own auth type (userpass
-    // by default): with another, every login fails with DB-CLUSTER-10066
-    requireOrSet(properties, "scalar.db.cluster.auth.enabled", "true", auth);
-    requireOrSet(properties, "scalar.db.cluster.client.auth.type", auth, auth);
-    return auth;
-  }
-
-  private static void requireOrSet(Properties properties, String name, String value, String auth) {
-    String set = properties.getProperty(name);
-    if (set != null && !set.trim().equalsIgnoreCase(value)) {
-      throw new IllegalArgumentException(
-          "scalar.db.postgres.auth=" + auth + " needs " + name + "=" + value + ", not " + set);
-    }
-    properties.setProperty(name, value);
   }
 }

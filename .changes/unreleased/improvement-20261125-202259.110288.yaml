@@ -1,0 +1,3 @@
+kind: improvement
+body: '[BREAKING] The standalone server runs on ScalarDB core only: it and its container image no longer include the ScalarDB Cluster client SDK, so they no longer run in front of ScalarDB Cluster (`scalar.db.transaction_manager=cluster`) or log clients in as Cluster users, and the server refuses to start with `scalar.db.postgres.auth` set to anything but `none`. To log clients in as Cluster users, run the frontend inside the ScalarDB Cluster nodes (`scalar.db.postgres.enabled=true`); see `docs/user/quick-start.md`. `scalar.db.postgres.metadata_user` and `scalar.db.postgres.metadata_password` are no longer used by the standalone server.'
+time: 2026-11-25T20:22:59.110288+09:00

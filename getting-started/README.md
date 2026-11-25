@@ -63,10 +63,8 @@ The same file takes the frontend's own settings, all optional:
 | `scalar.db.postgres.allow_drop_coordinator_tables` | `false` | Let any session run `DROP COORDINATOR TABLES`; otherwise only a Cluster superuser may (`42501`) |
 | `scalar.db.postgres.max_rows_in_memory` | `1000000` | Rows one sort, aggregate, window or join side may hold; past it the statement fails with `54000` |
 | `scalar.db.postgres.timing_log_interval` | `0` (off) | For benchmarks: every this many seconds, log how much of the sessions' time went to waiting on ScalarDB and how much to the frontend's own work (parsing, planning, evaluating, encoding) |
-| `scalar.db.postgres.auth` | `none` | `userpass` or `oidc_jwt` to log in as Cluster users: see [Connect as a user](#connect-as-a-user) |
 | `scalar.db.postgres.ssl.cert`, `scalar.db.postgres.ssl.key` | none | PEM certificate chain and key, to accept TLS |
-| `scalar.db.postgres.ssl.require` | `true` with `auth` on | Refuse clients that do not use TLS |
-| `scalar.db.postgres.metadata_user`, `scalar.db.postgres.metadata_password` | `scalardb_postgres_frontend`, none | With `auth` on, the service user that reads and writes the declared types of columns (`NUMERIC(p,s)`, `VARCHAR(n)`, ...); `CREATE FRONTEND METADATA TABLES`, run once as a superuser, creates it and prints both |
+| `scalar.db.postgres.ssl.require` | `false` | Refuse clients that do not use TLS |
 
 One ScalarDB setting gets a different default from the frontend, unless the file sets it:
 `scalar.db.scan_fetch_size` is `1000` (not 10), so a scan fetches 1000 rows per round trip to the
@@ -76,9 +74,7 @@ The sample file sets `scalar.db.metadata.cache_expiration_time_secs=1`. ScalarDB
 for that long (60 s by default) and does not refresh it after DDL. With 5 seconds or less, the frontend
 answers `ALTER TABLE`, `DROP TABLE` and index DDL only once the cache has expired, so the next statement,
 as a migration tool or ORM sends it, sees the change; each such statement takes that long. With a longer
-cache it answers at once, with a NOTICE saying when the change takes effect. Against ScalarDB Cluster
-the nodes run the reads and cache table metadata themselves: set the same value on the nodes, or after
-`ALTER TABLE` on an existing table, reads keep using the old columns until their cache expires.
+cache it answers at once, with a NOTICE saying when the change takes effect.
 
 The frontend also enforces fixed limits that protect it from a single client:
 
@@ -106,8 +102,7 @@ first and run the copy: a running jar that gets rewritten fails with class loadi
 
 ### Or run it in a container
 
-The image holds the frontend and the Cluster client SDK, on a Java 25 runtime, so the same image
-serves every mode, authentication included. Build it from the root of this repository:
+The image holds the frontend on a Java 25 runtime. Build it from the root of this repository:
 
 ```sh
 ./gradlew :server:dockerBuild    # scalardb-postgres-frontend:4.0.0-SNAPSHOT, in the local Docker
@@ -162,12 +157,10 @@ three tables, so running this step again starts over. For your own schema, run `
 METADATA TABLES` once before the first `CREATE TABLE` that declares `NUMERIC`, `VARCHAR(n)`,
 `CHAR(n)`, `SMALLINT`, `JSON` or `JSONB`: the frontend records those declared types there
 ([docs/type-encoding.md](../docs/type-encoding.md)), and refuses such a column with `55000` until
-the table exists. Running it again creates only what is missing. With [authentication](#connect-as-a-user)
-on, run it as a superuser: it also creates the frontend's service user and prints the two properties to
-add, `scalar.db.postgres.metadata_user` and `scalar.db.postgres.metadata_password`. Loading takes 10 to 15 seconds on a local database, longer against a container or a remote one.
+the table exists. Running it again creates only what is missing. Loading takes 10 to 15 seconds on a local database, longer against a container or a remote one.
 
-With the default `scalar.db.postgres.auth=none`, any user name works and no password is asked
-for; [Connect as a user](#connect-as-a-user) turns authentication on.
+Any user name works and no password is asked for: see [Users, encrypted columns and row-level
+access](#users-encrypted-columns-and-row-level-access).
 
 ## 5. Connect
 
@@ -246,96 +239,13 @@ UPDATE customers SET balance = 1 WHERE id = 5;
 COMMIT;   -- fails: the row changed under A
 ```
 
-## Connect as a user
+## Users, encrypted columns and row-level access
 
-Against ScalarDB Cluster, the frontend can make clients log in as Cluster users, so that Cluster's
-privileges apply to everything a session runs. Three things in the properties file:
-
-```properties
-scalar.db.transaction_manager=cluster          # only Cluster has users; a Cluster client config follows
-scalar.db.contact_points=indirect:cluster.example.com
-scalar.db.postgres.auth=userpass               # or oidc_jwt: the client sends an access token as the password
-scalar.db.postgres.ssl.cert=server.crt         # PEM certificate chain
-scalar.db.postgres.ssl.key=server.key          # PEM, unencrypted PKCS#8 (openssl pkcs8 -topk8 -nocrypt converts)
-```
-
-The frontend sets the Cluster SDK's `scalar.db.cluster.auth.enabled=true` and
-`scalar.db.cluster.client.auth.type` (`userpass` or `oidc_jwt`) to match, and refuses to start if the file sets
-them otherwise. Leave `scalar.db.username` and `scalar.db.password` out: every call runs as the session's user, and
-the server refuses to start with a configured user, so that nothing can ever run as anyone else. TLS is
-required with authentication on; `scalar.db.postgres.ssl.require=false` allows plaintext for local
-testing only. The container image includes the Cluster client SDK. For the jar, the SDK and its
-dependencies are on the classpath rather than inside it; `difftest/cluster-auth/sdk-classpath/` copies them into one directory:
-
-```sh
-java -cp scalardb-postgres-frontend.jar:'sdk-classpath/lib/*' \
-     com.scalar.db.frontend.postgres.server.Main scalardb.properties 5432
-```
-
-Clients need nothing new. psql and libpq:
-
-```sh
-psql "host=fe.example.com port=5432 dbname=sample user=alice sslmode=verify-full sslrootcert=ca.pem"
-```
-
-The password comes from the prompt, `PGPASSWORD`, `~/.pgpass` or `-W`; do not set
-`require_auth=scram-sha-256`, which refuses the cleartext request (`require_auth=password` matches). For
-OIDC, `PGPASSWORD=$(get-token) psql ...` with `auth=oidc_jwt`. pgjdbc:
-
-```java
-Properties p = new Properties();
-p.setProperty("user", "alice");
-p.setProperty("password", secret);
-DriverManager.getConnection(
-    "jdbc:postgresql://fe.example.com:5432/sample?sslmode=verify-full&sslrootcert=/path/ca.pem", p);
-```
-
-What the session sees: `current_user`, `session_authorization` and `is_superuser` report the Cluster
-user; a wrong password is `28P01` after a one-second delay and the connection closes; a missing
-privilege is `42501` and the session goes on; a token that expires mid-session is `28000` and the
-session ends, which pools handle by reconnecting; `SET ROLE` and `SET SESSION AUTHORIZATION` are
-refused. The design is in [docs/auth-design.md](../docs/auth-design.md), and
-[difftest/cluster-auth](../difftest/cluster-auth/README.md) is a working demo against a local Cluster node.
-
-A superuser manages users and privileges in SQL; they live in Cluster:
-
-```sql
-CREATE USER carol WITH PASSWORD 'carolpw';
-GRANT SELECT, INSERT, UPDATE ON items TO carol;  -- INSERT and UPDATE go together (ScalarDB's WRITE)
-CREATE ROLE auditors;                             -- no LOGIN: a ScalarDB role
-GRANT SELECT ON ALL TABLES IN SCHEMA sample TO auditors;
-GRANT auditors TO carol;
-ALTER USER carol PASSWORD 'newpw';                -- not psql's \password, which hashes on the client
-DROP USER carol;
-```
-
-## Encrypted columns and row-level access
-
-ScalarDB Cluster's encryption and attribute-based access control (ABAC) work through the frontend,
-when the Cluster nodes have them enabled.
-
-**Encryption.** Name the columns when creating the table; Cluster stores them as ciphertext and
-decrypts them for the reader:
-
-```sql
-CREATE TABLE people (id int PRIMARY KEY, name text, ssn text, card text)
-  WITH (encrypted = 'ssn, card');
-```
-
-A key column cannot be encrypted (`0A000`), and neither can an indexed one. `WHERE`, `ORDER BY` and
-joins on an encrypted column work, but the frontend evaluates them after reading the rows, so a
-filter on an encrypted column alone reads the whole table. `\d+ people` lists the encrypted columns
-under `Options`. Without encryption enabled, the `CREATE TABLE` fails with `0A000`.
-
-**ABAC.** Set up policies, levels, compartments, groups and user tags with ScalarDB SQL or Cluster's
-`AbacAdmin`; there is no PostgreSQL syntax for them. Then log in as a user ([Connect as a
-user](#connect-as-a-user)), and Cluster applies the user's tags to every statement: rows the user may
-not read are left out of every `SELECT`, `UPDATE` and `DELETE` without an error, as PostgreSQL's
-row-level security does, and an `INSERT` is tagged with the user's default row tag unless it sets the
-data tag column itself (`42501` if the user may not write that tag). The data tag column reads as
-text, such as `CONF::`, and cannot appear in `WHERE` or `ORDER BY` (`0A000`). A superuser bypasses ABAC.
-
-[difftest/cluster-security](../difftest/cluster-security/README.md) runs both against a local Cluster node.
+This server trusts every connection: it has no users, and every client has the full access of the
+ScalarDB user in the properties file. Logging clients in as ScalarDB Cluster users, with Cluster's
+privileges, encryption and attribute-based access control (ABAC) applied to what they run, needs the
+frontend inside a ScalarDB Cluster node: see [docs/user/quick-start.md](../docs/user/quick-start.md)
+and [docs/user/security.md](../docs/user/security.md).
 
 ## Limitations to know
 

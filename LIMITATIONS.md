@@ -5,14 +5,13 @@ honor is announced with a `NOTICE`. It does not silently return a different resu
 except in the cases gathered under [Results that can differ without an error](#results-that-can-differ-without-an-error)
 at the end of this section.
 
-- **Authentication only in front of ScalarDB Cluster.** With `scalar.db.postgres.auth=userpass` or
-  `oidc_jwt` (the getting-started guide's [Connect as a
-  user](getting-started/README.md#connect-as-a-user); in a Cluster node also `auto`, a password or an
-  OIDC token per connection), clients log in as Cluster users over TLS, every
+- **Authentication only in a ScalarDB Cluster node.** With `scalar.db.postgres.auth` set to `auto`,
+  `userpass` or `oidc_jwt` on a node ([docs/user/security.md](docs/user/security.md)), clients log in as
+  Cluster users over TLS, every
   call of the session runs as that user, and Cluster enforces privileges (`42501`). The password crosses
   the wire in clear text inside TLS, as PostgreSQL itself does for LDAP and RADIUS, because Cluster must
-  see it; libpq's `require_auth=scram-sha-256` refuses that. Without Cluster there is no user store:
-  `auth=none` trusts every connection and `current_user` echoes the name the client gave. With
+  see it; libpq's `require_auth=scram-sha-256` refuses that. The standalone server has no user store:
+  it trusts every connection and `current_user` echoes the name the client gave. With
   authentication on, the catalog lists every table whatever the user's privileges, by design: PostgreSQL
   does the same, and reading the data is what fails. `\du`, `\drg` and `\dp` list Cluster's users, roles
   and grants, but `\dp` shows only what has a PostgreSQL table privilege letter (not `CREATE`, `DROP` or

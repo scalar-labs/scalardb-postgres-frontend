@@ -1,5 +1,5 @@
-// Copies the Cluster client SDK and everything it needs at run time into lib/, for the -cp of a
-// frontend in cluster mode. From the repository root: ./gradlew -p difftest/cluster-auth/sdk-classpath lib
+// Copies the Cluster client SDK and everything it needs at run time into lib/, for the -cp of
+// Setup.java and users.sh. From the repository root: ./gradlew -p difftest/cluster-auth/sdk-classpath lib
 plugins { java }
 
 repositories {

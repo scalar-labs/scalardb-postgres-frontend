@@ -6,9 +6,6 @@ description = "The standalone ScalarDB PostgreSQL frontend: the engine as a runn
 
 dependencies {
     implementation(project(":engine"))
-    // Standalone authentication logs clients in through the Cluster client SDK, which cluster mode
-    // needs on the classpath anyway (java -cp frontend.jar:scalardb-cluster-java-client-sdk.jar ...)
-    compileOnly(libs.scalardb.cluster.client) { isTransitive = false } // its own classes only
     implementation(libs.slf4j.api)
     runtimeOnly(libs.slf4j.simple)
 }
@@ -35,17 +32,9 @@ tasks.shadowJar {
 }
 
 // The container image's build context, from which dockerBuild builds it (see server/src/docker).
-// Plain jars rather than the fat jar, with the Cluster client SDK added, so that one image serves
-// every mode, auth included, and Gradle resolves each library once across the frontend and the SDK.
+// Plain jars rather than the fat jar, so that an image layer holds each library as Gradle resolved it.
 val image: Configuration by configurations.creating {
     extendsFrom(configurations.runtimeClasspath.get())
-    // The SDK asks for slf4j 2, which ignores the slf4j-simple 1.7 binding and would log nothing;
-    // the fat jar has always run the SDK on the 1.7 API (difftest/cluster-auth)
-    resolutionStrategy.force(libs.slf4j.api)
-}
-
-dependencies {
-    image(libs.scalardb.cluster.client)
 }
 
 val imageJar by tasks.registering(Jar::class) {

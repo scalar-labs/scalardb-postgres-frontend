@@ -28,83 +28,13 @@ public class MainTest {
   }
 
   @Test
-  public void checkedAuth_ShouldRequireClusterTlsAndNoServiceUser() {
-    assertThat(Main.checkedAuth(properties())).isEqualTo("none");
-    assertThat(
-            Main.checkedAuth(
-                properties(
-                    "scalar.db.postgres.auth", "userpass",
-                    "scalar.db.transaction_manager", "cluster",
-                    "scalar.db.postgres.ssl.cert", "server.crt",
-                    "scalar.db.postgres.ssl.key", "server.key")))
-        .isEqualTo("userpass");
-    assertThat(
-            Main.checkedAuth(
-                properties(
-                    "scalar.db.postgres.auth", "OIDC_JWT",
-                    "scalar.db.transaction_manager", "cluster",
-                    "scalar.db.postgres.ssl.require", "false")))
-        .isEqualTo("oidc_jwt");
-    assertThatThrownBy(() -> Main.checkedAuth(properties("scalar.db.postgres.auth", "ldap")))
-        .hasMessageContaining("must be none, userpass or oidc_jwt");
-    assertThatThrownBy(() -> Main.checkedAuth(properties("scalar.db.postgres.auth", "auto")))
-        .hasMessageContaining("one auth type per client");
-    assertThatThrownBy(
-            () ->
-                Main.checkedAuth(
-                    properties(
-                        "scalar.db.postgres.auth", "userpass",
-                        "scalar.db.transaction_manager", "consensus-commit")))
-        .hasMessageContaining("needs scalar.db.transaction_manager=cluster");
-    assertThatThrownBy(
-            () ->
-                Main.checkedAuth(
-                    properties(
-                        "scalar.db.postgres.auth", "userpass",
-                        "scalar.db.transaction_manager", "cluster",
-                        "scalar.db.username", "service",
-                        "scalar.db.postgres.ssl.require", "false")))
-        .hasMessageContaining("leave scalar.db.username and scalar.db.password unset");
-    assertThatThrownBy(
-            () ->
-                Main.checkedAuth(
-                    properties(
-                        "scalar.db.postgres.auth", "userpass",
-                        "scalar.db.transaction_manager", "cluster")))
-        .hasMessageContaining("ssl.cert");
-  }
-
-  @Test
-  public void checkedAuth_ShouldSetTheSdkAuthTypeToMatch() {
-    Properties oidc =
-        properties(
-            "scalar.db.postgres.auth", "oidc_jwt",
-            "scalar.db.transaction_manager", "cluster",
-            "scalar.db.postgres.ssl.require", "false");
-    Main.checkedAuth(oidc);
-    assertThat(oidc.getProperty("scalar.db.cluster.client.auth.type")).isEqualTo("oidc_jwt");
-    assertThat(oidc.getProperty("scalar.db.cluster.auth.enabled")).isEqualTo("true");
-    Properties none = properties();
-    Main.checkedAuth(none);
-    assertThat(none.stringPropertyNames()).isEmpty();
-    assertThatThrownBy(
-            () ->
-                Main.checkedAuth(
-                    properties(
-                        "scalar.db.postgres.auth", "oidc_jwt",
-                        "scalar.db.transaction_manager", "cluster",
-                        "scalar.db.postgres.ssl.require", "false",
-                        "scalar.db.cluster.client.auth.type", "userpass")))
-        .hasMessageContaining("needs scalar.db.cluster.client.auth.type=oidc_jwt, not userpass");
-    assertThatThrownBy(
-            () ->
-                Main.checkedAuth(
-                    properties(
-                        "scalar.db.postgres.auth", "userpass",
-                        "scalar.db.transaction_manager", "cluster",
-                        "scalar.db.postgres.ssl.require", "false",
-                        "scalar.db.cluster.auth.enabled", "false")))
-        .hasMessageContaining("needs scalar.db.cluster.auth.enabled=true");
+  public void checkNoAuth_ShouldRefuseAnyAuthButNone() {
+    Main.checkNoAuth(properties());
+    Main.checkNoAuth(properties("scalar.db.postgres.auth", " NONE "));
+    for (String auth : new String[] {"auto", "userpass", "oidc_jwt"}) {
+      assertThatThrownBy(() -> Main.checkNoAuth(properties("scalar.db.postgres.auth", auth)))
+          .hasMessageContaining("needs the frontend in a ScalarDB Cluster node");
+    }
   }
 
   @Test

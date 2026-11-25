@@ -10,8 +10,8 @@ import javax.annotation.Nullable;
  * then runs as. The frontend has no user store of its own: an implementation checks the user and
  * secret (a password, or an OIDC token sent as the password) with ScalarDB Cluster, and {@link
  * Identity#run} makes every ScalarDB call inside it the user's, so Cluster enforces the user's
- * privileges. The standalone server implements it over the Cluster client SDK; a Cluster node
- * hosting the engine implements it over its own auth service.
+ * privileges. A Cluster node hosting the engine implements it over its own auth service; the
+ * standalone server has no users and sets none.
  */
 public interface Authenticator {
   /**
@@ -92,7 +92,7 @@ public interface Authenticator {
    * session's thread, and the engine enters it only around its own operations on that table. Null,
    * the default, sends the credentials of the service user that {@code
    * scalar.db.postgres.metadata_user} and {@code metadata_password} name on each operation instead
-   * (the Cluster client SDK reads them), as the standalone server does.
+   * (Cluster reads them).
    *
    * @return the frontend's own identity, or null
    */

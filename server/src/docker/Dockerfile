@@ -37,9 +37,9 @@ USER 201:201
 
 # The JVM reads JAVA_TOOL_OPTIONS itself, as Saga's start script sets the same flags. The heap may use
 # most of the container's memory, and running out of it ends the process, for the orchestrator to
-# restart, rather than leaving it half working. The Cluster SDK's gRPC loads Netty's native library,
-# a restricted method since JDK 24: without native access the JVM warns, and a later release will
-# block it. (Caffeine, under ScalarDB core, is on 3 here, not 2, which used sun.misc.Unsafe: see
+# restart, rather than leaving it half working. Netty, which ScalarDB core brings in, loads a native
+# library, a restricted method since JDK 24: without native access the JVM warns, and a later release
+# will block it. (Caffeine, under ScalarDB core, is on 3 here, not 2, which used sun.misc.Unsafe: see
 # server/build.gradle.kts.)
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError --enable-native-access=ALL-UNNAMED"
 EXPOSE 5432

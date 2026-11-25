@@ -2,9 +2,6 @@
 # A released ScalarDB from Maven Central; a version branch that tracks an unreleased line takes
 # ScalarDB's snapshot, or a checkout's ./gradlew :core:publishToMavenLocal
 scalardb = "4.0.0-SNAPSHOT"
-# The Cluster client SDK, for the standalone server only: Cluster releases after the engine it embeds,
-# so this stays a snapshot until then while the engine moves to a released ScalarDB
-scalardb-cluster = "4.0.0-SNAPSHOT"
 jsqlparser = "5.4"
 # Runtime libraries ScalarDB itself also uses; kept at ScalarDB's versions
 jackson = "2.22.3"
@@ -13,7 +10,7 @@ slf4j = "1.7.36"
 # Java 24 and later warn about and a later release removes. ScalarDB stays on 2 for its Java 8 target
 caffeine = "3.3.1"
 # Newer than ScalarDB's, for the shipped jar and image only: fixes for HIGH and CRITICAL CVEs in jars
-# ScalarDB's storage drivers and the Cluster SDK bring in (drop each once ScalarDB catches up)
+# ScalarDB's storage drivers bring in (drop each once ScalarDB catches up)
 bouncycastle = "1.86"
 micrometer = "1.17.2"
 mssql-jdbc = "13.6.2.jre11"
@@ -38,8 +35,6 @@ maven-publish-plugin = "0.37.0"
 
 [libraries]
 scalardb = { module = "com.scalar-labs:scalardb", version.ref = "scalardb" }
-# The Cluster client SDK, for logging clients in as Cluster users; compiled against, not bundled
-scalardb-cluster-client = { module = "com.scalar-labs:scalardb-cluster-java-client-sdk", version.ref = "scalardb-cluster" }
 jsqlparser = { module = "com.github.jsqlparser:jsqlparser", version.ref = "jsqlparser" }
 jackson-core = { module = "com.fasterxml.jackson.core:jackson-core", version.ref = "jackson" }
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
