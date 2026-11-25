@@ -45,8 +45,9 @@ final class Optimizer {
    * cross product) although a later one could join: {@code FROM item, supplier, stock WHERE i_id =
    * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
    * source is the first remaining one an equality connects; with none, the first remaining one. A
-   * plan without such a cross product is left as written. All ON conjuncts move to the WHERE list,
-   * which is equivalent for inner joins.
+   * plan without such a cross product is left as written, and so is one whose cross products each
+   * feed a keyed read of the next source ({@link #feedsKeyedRead}). All ON conjuncts move to the
+   * WHERE list, which is equivalent for inner joins.
    */
   static void reorderJoins(LogicalPlan plan) {
     List<LogicalPlan.Source> sources = plan.sources;
@@ -66,6 +67,15 @@ final class Optimizer {
     List<Expression> conjuncts = new ArrayList<>(plan.where);
     for (LogicalPlan.Join join : plan.joins) {
       conjuncts.addAll(join.on);
+    }
+    boolean accidental = false;
+    for (int k = 1; k < sources.size() && !accidental; k++) {
+      accidental =
+          !connects(sources.get(k), sources.subList(0, k), conjuncts, plan)
+              && !feedsKeyedRead(k, conjuncts, plan);
+    }
+    if (!accidental) {
+      return;
     }
     List<LogicalPlan.Source> placed = new ArrayList<>();
     List<LogicalPlan.Source> remaining = new ArrayList<>(sources);
@@ -92,6 +102,65 @@ final class Optimizer {
       plan.where.addAll(join.on);
       join.on.clear();
     }
+  }
+
+  /**
+   * True if the cross product of sources {@code 0..k-1} with source {@code k} feeds a keyed read of
+   * the source after it: equalities to both sides (or constants) give that source a better read
+   * than either side alone, where a full primary key (a Get) beats a partition key or an index (a
+   * Scan), which beats neither. {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND
+   * s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key,
+   * which is what its author meant; a cross product whose next read needs only one side is waste.
+   */
+  private static boolean feedsKeyedRead(int k, List<Expression> conjuncts, LogicalPlan plan) {
+    if (k + 1 >= plan.sources.size() || !plan.sources.get(k + 1).isTable()) {
+      return false;
+    }
+    LogicalPlan.Source next = plan.sources.get(k + 1);
+    LogicalPlan.Source crossed = plan.sources.get(k);
+    List<LogicalPlan.Source> earlier = plan.sources.subList(0, k);
+    Set<String> both = new HashSet<>();
+    Set<String> withoutCrossed = new HashSet<>();
+    Set<String> withoutEarlier = new HashSet<>();
+    for (Expression c : conjuncts) {
+      if (!(c instanceof EqualsTo) || !QueryParser.subselects(c).isEmpty()) {
+        continue;
+      }
+      Expression[] sides = {
+        ((EqualsTo) c).getLeftExpression(), ((EqualsTo) c).getRightExpression()
+      };
+      for (int i = 0; i < 2; i++) {
+        Expression mine = sides[i];
+        Set<LogicalPlan.Source> other = localSources(sides[1 - i], plan);
+        if (!QueryParser.isColumn(mine)
+            || !next.qualifier.equals(qualifierOf(mine))
+            || !plan.sources.subList(0, k + 1).containsAll(other)) {
+          continue;
+        }
+        String column = QueryParser.columnName(mine);
+        both.add(column);
+        if (!other.contains(crossed)) {
+          withoutCrossed.add(column);
+        }
+        if (Collections.disjoint(other, earlier)) {
+          withoutEarlier.add(column);
+        }
+      }
+    }
+    int level = readLevel(next, both);
+    return level > 0
+        && level > readLevel(next, withoutCrossed)
+        && level > readLevel(next, withoutEarlier);
+  }
+
+  /** 2 if {@code bound} covers the primary key (a Get), 1 if a keyed Scan, 0 if neither. */
+  private static int readLevel(LogicalPlan.Source s, Set<String> bound) {
+    TableMetadata metadata = s.table().metadata;
+    if (bound.containsAll(metadata.getPartitionKeyNames())
+        && bound.containsAll(metadata.getClusteringKeyNames())) {
+      return 2;
+    }
+    return keyed(s, bound) ? 1 : 0;
   }
 
   /** True if an equality ties a column expression of {@code r} alone to the {@code placed} ones. */

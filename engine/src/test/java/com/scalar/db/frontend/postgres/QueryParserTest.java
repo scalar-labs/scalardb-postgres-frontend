@@ -1470,6 +1470,62 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CrossProductFeedingKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // c's full key needs both sides: id from a, seq from b; the cross product only feeds Gets of c
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, c.name AS other FROM t a, t b, t c "
+                + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c",
+            "    -> Nested Loop Join (no condition)",
+            "      -> ScalarDB ScanAll ns.t conditions=[seq = 1] "
+                + "projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB Scan ns.t partitionKey={id=5} "
+                + "projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
+  public void parse_ExplicitInnerJoinsWithCrossProduct_ShouldJoinConnectedSourceFirst()
+      throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a JOIN t b ON true "
+                + "JOIN t c ON c.id = a.id AND c.seq = 2 AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Filter true",
+            "    -> Hash Join ON c.price = b.price",
+            "      -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=2} projections=[id, seq, name, price, active] AS c",
+            "        -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
+  public void parse_LeftJoinAfterCrossProduct_ShouldKeepWrittenOrder() throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a JOIN t b ON true "
+                + "LEFT JOIN t c ON c.id = a.id AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Left Lookup Join (per outer row): ScalarDB Scan ns.t partitionKey={id=a.id} "
+                + "projections=[id, seq, name, price, active] AS c",
+            "    -> Nested Loop Join ON true",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
   public void parse_JoinOnNonKeyColumns_ShouldUseHashJoin() throws Exception {
     Plan plan =
         parser.parse(
