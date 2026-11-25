@@ -12,8 +12,9 @@ standalone server's container image to `ghcr.io/scalar-labs/scalardb-postgres-fr
 
 With its sources and javadoc jars, under the Apache License 2.0 (`LICENSE`, also inside each jar).
 `:server`, the standalone server, is not published to Maven Central: it ships as the container image
-(and the fat jar the build makes), and it compiles against the Cluster client SDK of the same version,
-which Cluster releases after the engine it embeds.
+(and the fat jar the build makes). It runs on ScalarDB core only; up to 3.20 it also compiled against
+the Cluster client SDK, which Cluster releases after the engine it embeds, so `3.20` still carries that
+dependency, kept at the last released SDK.
 
 The image is built for `linux/amd64` and `linux/arm64` and carries one immutable tag per release,
 `3.20.0`, `3.20.1`, and no tag that floats, as ScalarDB Saga's and the other Scalar images: no `3.20`,
@@ -72,22 +73,15 @@ A branch and its parent must never carry the same version: both would publish th
 `release-snapshot.yml` cannot tell which one is right. So the parent is bumped first, and the branch is
 cut from the commit just before the bump.
 
-`scalardb` and `scalardb-cluster` in `gradle/libs.versions.toml` each move to a version that is
-published, which the two projects do on their own schedules: ScalarDB core to the
-[snapshot repository](https://central.sonatype.com/repository/maven-snapshots/com/scalar-labs/scalardb/maven-metadata.xml),
-the Cluster client SDK to the
-[same repository](https://central.sonatype.com/repository/maven-snapshots/com/scalar-labs/scalardb-cluster-java-client-sdk/maven-metadata.xml).
-Check both before a bump. One not published yet keeps its previous version until it is: a version that
-does not exist fails CI on every commit. Only `:server` builds against the SDK, a client that talks
-to Cluster over gRPC, so for a while it can trail the core version the engine builds against. On
-2026-10-29, both projects published `4.0.0-SNAPSHOT`, while `3.21.0-SNAPSHOT` existed only for
-ScalarDB core.
+`scalardb` in `gradle/libs.versions.toml` moves to a version that ScalarDB has published to the
+[snapshot repository](https://central.sonatype.com/repository/maven-snapshots/com/scalar-labs/scalardb/maven-metadata.xml).
+Check it before a bump: a version that does not exist fails CI on every commit.
 
 To cut `3` from `main`, the first time:
 
 1. On `main`, at `3.20.0-SNAPSHOT`: note the head commit, `C`.
-2. On `main`: bump `version` in `gradle.properties` to `4.0.0-SNAPSHOT`, and `scalardb` and
-   `scalardb-cluster` in `gradle/libs.versions.toml` to `4.0.0-SNAPSHOT`. Push.
+2. On `main`: bump `version` in `gradle.properties` to `4.0.0-SNAPSHOT`, and `scalardb` in
+   `gradle/libs.versions.toml` to `4.0.0-SNAPSHOT`. Push.
 3. Create `3` from `C` and push it. It publishes `3.20.0-SNAPSHOT`.
 
 To cut `3.20` from `3`, when ScalarDB cuts its 3.20 line:
@@ -102,9 +96,7 @@ To cut `3.20` from `3`, when ScalarDB cuts its 3.20 line:
    changie merge
    ```
 
-2. On `3`: bump `version` to `3.21.0-SNAPSHOT`, `scalardb` to `3.21.0-SNAPSHOT`, and
-   `scalardb-cluster` to `3.21.0-SNAPSHOT` once Cluster publishes it (it stays at `3.20.0-SNAPSHOT`
-   until then, as above). Push.
+2. On `3`: bump `version` and `scalardb` to `3.21.0-SNAPSHOT`. Push.
 3. Create `3.20` from `C` and push it. It publishes `3.20.0-SNAPSHOT`.
 
 ## Changelog
@@ -237,8 +229,8 @@ For `3.20.0`, on `3.20`:
    which holds the same file, so that the two agree. For a patch, run `changie batch v3.20.1`, edit
    `.changes/v3.20.1.md` and run `changie merge` here instead; the file exists only on `3.20`.
 3. Make the release commit: `version=3.20.0` in `gradle.properties`, with `scalardb` in
-   `gradle/libs.versions.toml` already at `3.20.0` (`scalardb-cluster` stays a snapshot until Cluster
-   releases). Push it and wait for CI.
+   `gradle/libs.versions.toml` already at `3.20.0` (on `3.20`, `scalardb-cluster` stays at the last
+   SDK Cluster has released). Push it and wait for CI.
 4. Tag that commit and push the tag:
 
    ```sh

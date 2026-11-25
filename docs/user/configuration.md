@@ -85,10 +85,8 @@ port to listen on as its second command-line argument (`5432` by default), not a
 | Property | Default | Description |
 |----------|---------|-------------|
 | `scalar.db.postgres.listen_address` | All interfaces | The one address to listen on, such as `127.0.0.1`. |
-| `scalar.db.postgres.auth` | `none` | `none` lets any client connect without a password, with the full access of the configured ScalarDB user. `userpass` or `oidc_jwt` makes clients log in as ScalarDB Cluster users, as in a node; this needs `scalar.db.transaction_manager=cluster`, TLS and no `scalar.db.username` or `scalar.db.password`. `auto` is not available here: the ScalarDB Cluster client SDK takes one kind of secret per client. |
+| `scalar.db.postgres.auth` | `none` | Only `none`: any client connects without a password, with the full access of the configured ScalarDB user. The server refuses to start with any other value; logging clients in as users needs the frontend in a ScalarDB Cluster node. |
 | `scalar.db.postgres.ssl.cert`, `scalar.db.postgres.ssl.key` | None | The PEM certificate chain and unencrypted PKCS#8 private key that make the server accept TLS. |
-| `scalar.db.postgres.metadata_user` | `scalardb_postgres_frontend` | With `scalar.db.postgres.auth` set to `userpass` or `oidc_jwt`, the service user that reads and writes the frontend's metadata table, because the server runs through the ScalarDB Cluster client SDK and has no authority of its own. `CREATE FRONTEND METADATA TABLES`, run once as a superuser through the server, creates this user and prints this property. A node ignores it. |
-| `scalar.db.postgres.metadata_password` | None | The service user's password, which `CREATE FRONTEND METADATA TABLES` prints. With authentication and no password set, statements on tables fail with SQLSTATE `55000` once the metadata table exists. A node ignores it. |
 | `scalar.db.postgres.backend_collation_check` | `true` | At startup, check that a backing PostgreSQL or MySQL database compares text in byte order, and refuse to start if it does not. |
 | `scalar.db.postgres.timing_log_interval` | `0` (off) | For benchmarks: every this many seconds, log how much of the sessions' time went to waiting for ScalarDB and how much to the frontend's own work. |
 
