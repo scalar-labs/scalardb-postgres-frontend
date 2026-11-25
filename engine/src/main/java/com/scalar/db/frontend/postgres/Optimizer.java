@@ -29,6 +29,7 @@ final class Optimizer {
   private Optimizer() {}
 
   static void optimize(LogicalPlan plan) {
+    reorderJoins(plan);
     pushDownConditions(plan);
     orToInList(plan);
     inListLookups(plan);
@@ -36,6 +37,81 @@ final class Optimizer {
     lateConditions(plan);
     pushDownOr(plan);
     hashJoins(plan);
+  }
+
+  /**
+   * Inner joins of three or more sources are put in an order where each source is joined by an
+   * equality to the ones before it, when the written order would join one with no condition (a
+   * cross product) although a later one could join: {@code FROM item, supplier, stock WHERE i_id =
+   * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
+   * source is the first remaining one an equality connects; with none, the first remaining one. A
+   * plan without such a cross product is left as written. All ON conjuncts move to the WHERE list,
+   * which is equivalent for inner joins.
+   */
+  static void reorderJoins(LogicalPlan plan) {
+    List<LogicalPlan.Source> sources = plan.sources;
+    if (sources.size() < 3) {
+      return;
+    }
+    for (LogicalPlan.Join join : plan.joins) {
+      if (join.kind != LogicalPlan.Join.Kind.INNER) {
+        return;
+      }
+    }
+    for (LogicalPlan.Source s : sources) {
+      if (s.lateral || !s.merged.isEmpty()) {
+        return; // LATERAL and USING depend on the sources before them
+      }
+    }
+    List<Expression> conjuncts = new ArrayList<>(plan.where);
+    for (LogicalPlan.Join join : plan.joins) {
+      conjuncts.addAll(join.on);
+    }
+    List<LogicalPlan.Source> placed = new ArrayList<>();
+    List<LogicalPlan.Source> remaining = new ArrayList<>(sources);
+    placed.add(remaining.remove(0));
+    boolean changed = false;
+    while (!remaining.isEmpty()) {
+      LogicalPlan.Source next = remaining.get(0);
+      for (LogicalPlan.Source r : remaining) {
+        if (connects(r, placed, conjuncts, plan)) {
+          next = r;
+          break;
+        }
+      }
+      changed |= next != remaining.get(0);
+      remaining.remove(next);
+      placed.add(next);
+    }
+    if (!changed) {
+      return;
+    }
+    sources.clear();
+    sources.addAll(placed);
+    for (LogicalPlan.Join join : plan.joins) {
+      plan.where.addAll(join.on);
+      join.on.clear();
+    }
+  }
+
+  /** True if an equality ties a column expression of {@code r} alone to the {@code placed} ones. */
+  private static boolean connects(
+      LogicalPlan.Source r,
+      List<LogicalPlan.Source> placed,
+      List<Expression> conjuncts,
+      LogicalPlan plan) {
+    for (Expression c : conjuncts) {
+      if (!(c instanceof EqualsTo) || !QueryParser.subselects(c).isEmpty()) {
+        continue;
+      }
+      Set<LogicalPlan.Source> a = localSources(((EqualsTo) c).getLeftExpression(), plan);
+      Set<LogicalPlan.Source> b = localSources(((EqualsTo) c).getRightExpression(), plan);
+      if (a.equals(Collections.singleton(r)) && !b.isEmpty() && placed.containsAll(b)
+          || b.equals(Collections.singleton(r)) && !a.isEmpty() && placed.containsAll(a)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

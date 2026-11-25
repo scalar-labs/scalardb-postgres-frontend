@@ -1443,6 +1443,33 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CommaJoinWithCrossProductInWrittenOrder_ShouldJoinConnectedSourceFirst()
+      throws Exception {
+    // b has no condition with a; c does, and b joins c: run as a, c, b
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a, t b, t c "
+                + "WHERE c.id = a.id AND c.seq = 2 AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Hash Join ON c.price = b.price",
+            "    -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=2} projections=[id, seq, name, price, active] AS c",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "    -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+    stubTable(
+        Arrays.asList(
+            map(1, 1, "a", 5.0, true), map(1, 2, "b", 1.0, true), map(2, 2, "c", 2.0, true)));
+    assertThat(plan.execute(transaction))
+        .containsExactlyInAnyOrder(
+            map("name", "a", "other", "b"),
+            map("name", "b", "other", "b"),
+            map("name", "c", "other", "c"));
+  }
+
+  @Test
   public void parse_JoinOnNonKeyColumns_ShouldUseHashJoin() throws Exception {
     Plan plan =
         parser.parse(
