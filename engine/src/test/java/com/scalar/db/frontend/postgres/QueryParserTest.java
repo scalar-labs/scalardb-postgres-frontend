@@ -1490,6 +1490,42 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_FeedingCrossProductAndUnavoidableOne_ShouldKeepWrittenOrder() throws Exception {
+    // a x b feeds Gets of c; d crosses too, but nothing ties d or e to a, b, c, so no order avoids
+    // it, and a new order would undo the feeding one
+    String query =
+        "SELECT c.name, e.name AS other FROM t a, t b, t c, t d, t e "
+            + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq "
+            + "AND d.seq = 3 AND e.id = d.id";
+    Plan plan = parser.parse(query);
+
+    assertThat(parser.explain(plan))
+        .contains(
+            "      -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c");
+  }
+
+  @Test
+  public void parse_AvoidableCrossProductAfterTwoSources_ShouldReturnSameRowsAsConnectedOrder()
+      throws Exception {
+    // c crosses a, b although d connects to a: run as a, b, d, c
+    String written =
+        "SELECT a.name, b.name AS b, c.name AS c, d.name AS d FROM t a, t b, t c, t d "
+            + "WHERE b.id = a.id AND c.price = d.price AND d.id = a.id";
+    String connected = written.replace("t c, t d", "t d, t c");
+    Plan plan = parser.parse(written);
+
+    assertThat(parser.explain(plan)).isEqualTo(parser.explain(parser.parse(connected)));
+    stubTable(
+        Arrays.asList(
+            map(1, 1, "a", 1.0, true), map(1, 2, "b", 2.0, true), map(2, 1, "c", 1.0, true)));
+    List<Map<String, Object>> rows = plan.execute(transaction);
+    assertThat(rows).hasSize(14);
+    assertThat(rows)
+        .containsExactlyInAnyOrderElementsOf(parser.parse(connected).execute(transaction));
+  }
+
+  @Test
   public void parse_ExplicitInnerJoinsWithCrossProduct_ShouldJoinConnectedSourceFirst()
       throws Exception {
     Plan plan =

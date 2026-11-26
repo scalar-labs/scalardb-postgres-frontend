@@ -45,9 +45,10 @@ final class Optimizer {
    * cross product) although a later one could join: {@code FROM item, supplier, stock WHERE i_id =
    * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
    * source is the first remaining one an equality connects; with none, the first remaining one. A
-   * plan without such a cross product is left as written, and so is one whose cross products each
-   * feed a keyed read of the next source ({@link #feedsKeyedRead}). All ON conjuncts move to the
-   * WHERE list, which is equivalent for inner joins.
+   * plan is left as written when no cross product is avoidable (no later source connects to the
+   * ones before it), and also when any cross product feeds a keyed read of the next source ({@link
+   * #feedsKeyedRead}), since a new order could undo it. All ON conjuncts move to the WHERE list,
+   * which is equivalent for inner joins.
    */
   static void reorderJoins(LogicalPlan plan) {
     List<LogicalPlan.Source> sources = plan.sources;
@@ -68,13 +69,20 @@ final class Optimizer {
     for (LogicalPlan.Join join : plan.joins) {
       conjuncts.addAll(join.on);
     }
-    boolean accidental = false;
-    for (int k = 1; k < sources.size() && !accidental; k++) {
-      accidental =
-          !connects(sources.get(k), sources.subList(0, k), conjuncts, plan)
-              && !feedsKeyedRead(k, conjuncts, plan);
+    boolean avoidable = false;
+    for (int k = 1; k < sources.size(); k++) {
+      List<LogicalPlan.Source> before = sources.subList(0, k);
+      if (connects(sources.get(k), before, conjuncts, plan)) {
+        continue;
+      }
+      if (feedsKeyedRead(k, conjuncts, plan)) {
+        return; // deliberate; reordering around it could undo it
+      }
+      for (LogicalPlan.Source later : sources.subList(k + 1, sources.size())) {
+        avoidable |= connects(later, before, conjuncts, plan);
+      }
     }
-    if (!accidental) {
+    if (!avoidable) {
       return;
     }
     List<LogicalPlan.Source> placed = new ArrayList<>();
