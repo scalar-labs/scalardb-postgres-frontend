@@ -114,17 +114,24 @@ final class Optimizer {
 
   /**
    * True if the cross product of sources {@code 0..k-1} with source {@code k} feeds a keyed read of
-   * the source after it: equalities to both sides (or constants) give that source a better read
-   * than either side alone, where a full primary key (a Get) beats a partition key or an index (a
-   * Scan), which beats neither. {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND
-   * s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key,
-   * which is what its author meant; a cross product whose next read needs only one side is waste.
+   * a later source: equalities to both sides (or constants) give that source a better read than
+   * either side alone, where a full primary key (a Get) beats a partition key or an index (a Scan),
+   * which beats neither. {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND s.s_w_id =
+   * w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key, which is
+   * what its author meant, also with other sources written between item and stock; a cross product
+   * whose later reads need only one side is waste.
    */
   private static boolean feedsKeyedRead(int k, List<Expression> conjuncts, LogicalPlan plan) {
-    if (k + 1 >= plan.sources.size() || !plan.sources.get(k + 1).isTable()) {
-      return false;
+    for (LogicalPlan.Source next : plan.sources.subList(k + 1, plan.sources.size())) {
+      if (next.isTable() && feedsKeyedRead(k, next, conjuncts, plan)) {
+        return true;
+      }
     }
-    LogicalPlan.Source next = plan.sources.get(k + 1);
+    return false;
+  }
+
+  private static boolean feedsKeyedRead(
+      int k, LogicalPlan.Source next, List<Expression> conjuncts, LogicalPlan plan) {
     LogicalPlan.Source crossed = plan.sources.get(k);
     List<LogicalPlan.Source> earlier = plan.sources.subList(0, k);
     Set<String> both = new HashSet<>();

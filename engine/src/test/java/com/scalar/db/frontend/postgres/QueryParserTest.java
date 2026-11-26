@@ -1506,6 +1506,49 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CrossProductFeedingKeyedReadOfLaterSource_ShouldKeepWrittenOrder()
+      throws Exception {
+    // a x b feeds Gets of c, with d (which needs only a) written between them
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t d, t c "
+                + "WHERE a.seq = 1 AND b.id = 5 AND d.id = a.id AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .contains(
+            "  -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c");
+  }
+
+  @Test
+  public void parse_OuterJoinWithCrossProduct_ShouldKeepWrittenOrder() throws Exception {
+    for (String join : Arrays.asList("RIGHT", "FULL")) {
+      assertThat(
+              parser.explain(
+                  parser.parse(
+                      "SELECT a.name FROM t a JOIN t b ON true "
+                          + join
+                          + " JOIN t c ON c.id = a.id AND b.price = c.price")))
+          .as(join)
+          .anyMatch(line -> line.contains("Nested Loop Join ON true"));
+    }
+  }
+
+  @Test
+  public void parse_SelectStarOverReorderedSources_ShouldKeepWrittenColumnOrder() throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT * FROM t a, (SELECT name AS bn, price AS bp FROM t) b, t c "
+                + "WHERE c.id = a.id AND c.seq = 2 AND b.bp = c.price");
+
+    assertThat(parser.explain(plan).get(0))
+        .isEqualTo(
+            "Project [a.id, a.seq, a.name, a.price, a.active, b.bn, b.bp, "
+                + "c.id, c.seq, c.name, c.price, c.active]");
+    assertThat(parser.explain(plan)).anyMatch(line -> line.contains("Hash Join"));
+  }
+
+  @Test
   public void parse_AvoidableCrossProductAfterTwoSources_ShouldReturnSameRowsAsConnectedOrder()
       throws Exception {
     // c crosses a, b although d connects to a: run as a, b, d, c
