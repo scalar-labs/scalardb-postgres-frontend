@@ -44,11 +44,14 @@ final class Optimizer {
    * equality to the ones before it, when the written order would join one with no condition (a
    * cross product) although a later one could join: {@code FROM item, supplier, stock WHERE i_id =
    * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
-   * source is the first remaining one an equality connects; with none, the first remaining one. A
-   * plan is left as written when no cross product is avoidable (no later source connects to the
-   * ones before it), and also when any cross product feeds a keyed read of the next source ({@link
-   * #feedsKeyedRead}), since a new order could undo it. All ON conjuncts move to the WHERE list,
-   * which is equivalent for inner joins.
+   * source is the first remaining one an equality connects; with none, the first remaining one. The
+   * written order is kept if some table gets a worse read in the new order ({@link #readLevel} from
+   * the sources before it) and every source it crosses has its own constant filter, which suggests
+   * few rows: {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND
+   * s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key, which the greedy
+   * order (w, s, i) would turn into a Scan of the warehouse's stock. CH-benCHmark Q3 crosses
+   * customer with all of new_order to Get oorder, and runs far faster reordered. All ON conjuncts
+   * move to the WHERE list, which is equivalent for inner joins.
    */
   static void reorderJoins(LogicalPlan plan) {
     List<LogicalPlan.Source> sources = plan.sources;
@@ -69,22 +72,6 @@ final class Optimizer {
     for (LogicalPlan.Join join : plan.joins) {
       conjuncts.addAll(join.on);
     }
-    boolean avoidable = false;
-    for (int k = 1; k < sources.size(); k++) {
-      List<LogicalPlan.Source> before = sources.subList(0, k);
-      if (connects(sources.get(k), before, conjuncts, plan)) {
-        continue;
-      }
-      if (feedsKeyedRead(k, conjuncts, plan)) {
-        return; // deliberate; reordering around it could undo it
-      }
-      for (LogicalPlan.Source later : sources.subList(k + 1, sources.size())) {
-        avoidable |= connects(later, before, conjuncts, plan);
-      }
-    }
-    if (!avoidable) {
-      return;
-    }
     List<LogicalPlan.Source> placed = new ArrayList<>();
     List<LogicalPlan.Source> remaining = new ArrayList<>(sources);
     placed.add(remaining.remove(0));
@@ -104,6 +91,23 @@ final class Optimizer {
     if (!changed) {
       return;
     }
+    boolean worse = false;
+    boolean crossesFiltered = true;
+    for (int i = 1; i < sources.size(); i++) {
+      LogicalPlan.Source s = sources.get(i);
+      worse |=
+          s.isTable()
+              && readLevel(s, bound(s, placed.subList(0, placed.indexOf(s)), conjuncts, plan))
+                  < readLevel(s, bound(s, sources.subList(0, i), conjuncts, plan));
+      if (!connects(s, sources.subList(0, i), conjuncts, plan)) {
+        crossesFiltered &= filtered(s, conjuncts, plan);
+      }
+    }
+    // ponytail: with no table statistics, a constant filter on every crossed source stands for
+    // "the cross product is small"; row estimates would decide this properly
+    if (worse && crossesFiltered) {
+      return; // the written order reads a table by more of its key, over small cross products
+    }
     sources.clear();
     sources.addAll(placed);
     for (LogicalPlan.Join join : plan.joins) {
@@ -112,31 +116,25 @@ final class Optimizer {
     }
   }
 
-  /**
-   * True if the cross product of sources {@code 0..k-1} with source {@code k} feeds a keyed read of
-   * a later source: equalities to both sides (or constants) give that source a better read than
-   * either side alone, where a full primary key (a Get) beats a partition key or an index (a Scan),
-   * which beats neither. {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND s.s_w_id =
-   * w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key, which is
-   * what its author meant, also with other sources written between item and stock; a cross product
-   * whose later reads need only one side is waste.
-   */
-  private static boolean feedsKeyedRead(int k, List<Expression> conjuncts, LogicalPlan plan) {
-    for (LogicalPlan.Source next : plan.sources.subList(k + 1, plan.sources.size())) {
-      if (next.isTable() && feedsKeyedRead(k, next, conjuncts, plan)) {
+  /** True if a condition on {@code s} alone (with constants or parameters) restricts its rows. */
+  private static boolean filtered(
+      LogicalPlan.Source s, List<Expression> conjuncts, LogicalPlan plan) {
+    for (Expression c : conjuncts) {
+      if (QueryParser.subselects(c).isEmpty()
+          && localSources(c, plan).equals(Collections.singleton(s))) {
         return true;
       }
     }
     return false;
   }
 
-  private static boolean feedsKeyedRead(
-      int k, LogicalPlan.Source next, List<Expression> conjuncts, LogicalPlan plan) {
-    LogicalPlan.Source crossed = plan.sources.get(k);
-    List<LogicalPlan.Source> earlier = plan.sources.subList(0, k);
-    Set<String> both = new HashSet<>();
-    Set<String> withoutCrossed = new HashSet<>();
-    Set<String> withoutEarlier = new HashSet<>();
+  /** The columns of {@code s} that equalities bind to constants or to the {@code before} ones. */
+  private static Set<String> bound(
+      LogicalPlan.Source s,
+      List<LogicalPlan.Source> before,
+      List<Expression> conjuncts,
+      LogicalPlan plan) {
+    Set<String> columns = new HashSet<>();
     for (Expression c : conjuncts) {
       if (!(c instanceof EqualsTo) || !QueryParser.subselects(c).isEmpty()) {
         continue;
@@ -145,27 +143,14 @@ final class Optimizer {
         ((EqualsTo) c).getLeftExpression(), ((EqualsTo) c).getRightExpression()
       };
       for (int i = 0; i < 2; i++) {
-        Expression mine = sides[i];
-        Set<LogicalPlan.Source> other = localSources(sides[1 - i], plan);
-        if (!QueryParser.isColumn(mine)
-            || !next.qualifier.equals(qualifierOf(mine))
-            || !plan.sources.subList(0, k + 1).containsAll(other)) {
-          continue;
-        }
-        String column = QueryParser.columnName(mine);
-        both.add(column);
-        if (!other.contains(crossed)) {
-          withoutCrossed.add(column);
-        }
-        if (Collections.disjoint(other, earlier)) {
-          withoutEarlier.add(column);
+        if (QueryParser.isColumn(sides[i])
+            && s.qualifier.equals(qualifierOf(sides[i]))
+            && before.containsAll(localSources(sides[1 - i], plan))) {
+          columns.add(QueryParser.columnName(sides[i]));
         }
       }
     }
-    int level = readLevel(next, both);
-    return level > 0
-        && level > readLevel(next, withoutCrossed)
-        && level > readLevel(next, withoutEarlier);
+    return columns;
   }
 
   /** 2 if {@code bound} covers the primary key (a Get), 1 if a keyed Scan, 0 if neither. */

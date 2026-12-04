@@ -1521,6 +1521,47 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_ReorderThatLosesKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // c connects to a by price, but moving c before b turns its Get into a Scan of partition 7
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c "
+                + "WHERE b.id = 5 AND b.seq = 1 AND c.id = 7 AND c.seq = b.seq AND c.price = a.price");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains("ScalarDB Get ns.t partitionKey={id=7} clusteringKey={seq=b.seq} "))
+        .anyMatch(line -> line.contains("Nested Loop Join (no condition)"));
+  }
+
+  @Test
+  public void parse_UnfilteredCrossProductFeedingKeyedRead_ShouldReorder() throws Exception {
+    // as CH-benCHmark Q3: all of b is crossed with a to Get c; reordered, c is a Scan and b a Get
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c "
+                + "WHERE a.name = 'x' AND c.id = a.id AND c.seq = b.seq AND b.id = c.price");
+
+    assertThat(parser.explain(plan))
+        .noneMatch(line -> line.contains("Nested Loop Join (no condition)"))
+        .anyMatch(line -> line.contains("ScalarDB Scan ns.t partitionKey={id=a.id} "));
+  }
+
+  @Test
+  public void parse_CrossProductWhoseKeyedReadAnotherOrderKeeps_ShouldReorder() throws Exception {
+    // a x b feeds d's Get, but c (joined to a by price) gives d the same key, so a, c, d, b
+    Plan plan =
+        parser.parse(
+            "SELECT d.name FROM t a, t b, t c, t d "
+                + "WHERE c.price = a.price AND d.id = a.id AND d.seq = b.seq AND d.seq = c.seq");
+
+    assertThat(parser.explain(plan))
+        .noneMatch(line -> line.contains("Nested Loop Join (no condition)"))
+        .anyMatch(line -> line.contains("ScalarDB Get ns.t partitionKey={id=a.id} "));
+  }
+
+  @Test
   public void parse_OuterJoinWithCrossProduct_ShouldKeepWrittenOrder() throws Exception {
     for (String join : Arrays.asList("RIGHT", "FULL")) {
       assertThat(
