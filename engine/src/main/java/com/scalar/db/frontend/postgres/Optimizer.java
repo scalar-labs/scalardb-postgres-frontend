@@ -46,12 +46,13 @@ final class Optimizer {
    * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
    * source is the first remaining one an equality connects; with none, the first remaining one. The
    * written order is kept if some table gets a worse read in the new order ({@link #readLevel} from
-   * the sources before it) and every source it crosses has its own constant filter, which suggests
-   * few rows: {@code FROM warehouse w, item i, stock s WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND
-   * s.s_i_id = i.i_id} crosses two small inputs to Get stock by its full key, which the greedy
-   * order (w, s, i) would turn into a Scan of the warehouse's stock. CH-benCHmark Q3 crosses
-   * customer with all of new_order to Get oorder, and runs far faster reordered. All ON conjuncts
-   * move to the WHERE list, which is equivalent for inner joins.
+   * the sources before it) and every source it crosses but the new order joins by an equality has
+   * its own constant filter, which suggests few rows: {@code FROM warehouse w, item i, stock s
+   * WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get
+   * stock by its full key, which the greedy order (w, s, i) would turn into a Scan of the
+   * warehouse's stock. CH-benCHmark Q3 crosses customer with all of new_order to Get oorder, and
+   * runs far faster reordered. All ON conjuncts move to the WHERE list, which is equivalent for
+   * inner joins.
    */
   static void reorderJoins(LogicalPlan plan) {
     List<LogicalPlan.Source> sources = plan.sources;
@@ -99,7 +100,9 @@ final class Optimizer {
           s.isTable()
               && readLevel(s, bound(s, placed.subList(0, placed.indexOf(s)), conjuncts, plan))
                   < readLevel(s, bound(s, sources.subList(0, i), conjuncts, plan));
-      if (!connects(s, sources.subList(0, i), conjuncts, plan)) {
+      // a cross product the new order removes; one no order can avoid says nothing about size
+      if (!connects(s, sources.subList(0, i), conjuncts, plan)
+          && connects(s, placed.subList(0, placed.indexOf(s)), conjuncts, plan)) {
         crossesFiltered &= filtered(s, conjuncts, plan);
       }
     }

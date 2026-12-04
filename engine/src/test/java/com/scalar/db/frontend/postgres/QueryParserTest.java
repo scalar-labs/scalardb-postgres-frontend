@@ -1536,6 +1536,23 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_FilteredCrossProductAndUnavoidableUnfilteredOne_ShouldKeepWrittenOrder()
+      throws Exception {
+    // as the filtered case, but d has no filter: no order avoids crossing d, so it is no reason to
+    // give up c's Get
+    Plan plan =
+        parser.parse(
+            "SELECT c.name, e.name AS other FROM t a, t b, t c, t d, t e "
+                + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq AND e.id = d.id");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=b.seq} "));
+  }
+
+  @Test
   public void parse_UnfilteredCrossProductFeedingKeyedRead_ShouldReorder() throws Exception {
     // as CH-benCHmark Q3: all of b is crossed with a to Get c; reordered, c is a Scan and b a Get
     Plan plan =
