@@ -1478,6 +1478,10 @@ class QueryParser {
                     .replaceAll(
                         "(?i)((?:\\b(?:FROM|JOIN)|,)\\s+[A-Za-z_]\\w*+(?:\\.[A-Za-z_]\\w*+)?)\\s*\\*(?=\\s*(?:,|\\)|$|\\b(?:AS|ON|USING|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT|WINDOW|FOR)\\b))",
                         "$1")
+                    // LIKE as pgjdbc 42.7.15's metadata queries write it; JSQLParser reads a bare
+                    // ~~
+                    // as ~ applied to ~x
+                    .replaceAll("(?i)OPERATOR\\(pg_catalog\\.~~\\)", "LIKE")
                     .replaceAll("(?i)OPERATOR\\(pg_catalog\\.([^)]+)\\)", "$1")
                     // JSQLParser drops NATURAL when INNER follows it (a cross join, todo 070)
                     .replaceAll("(?i)\\bNATURAL\\s+INNER\\s+JOIN\\b", "NATURAL JOIN")
