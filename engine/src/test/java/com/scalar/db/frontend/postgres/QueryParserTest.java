@@ -1443,6 +1443,272 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CommaJoinWithCrossProductInWrittenOrder_ShouldJoinConnectedSourceFirst()
+      throws Exception {
+    // b has no condition with a; c does, and b joins c: run as a, c, b
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a, t b, t c "
+                + "WHERE c.id = a.id AND c.seq = 2 AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Hash Join ON c.price = b.price",
+            "    -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=2} projections=[id, seq, name, price, active] AS c",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "    -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+    stubTable(
+        Arrays.asList(
+            map(1, 1, "a", 5.0, true), map(1, 2, "b", 1.0, true), map(2, 2, "c", 2.0, true)));
+    assertThat(plan.execute(transaction))
+        .containsExactlyInAnyOrder(
+            map("name", "a", "other", "b"),
+            map("name", "b", "other", "b"),
+            map("name", "c", "other", "c"));
+  }
+
+  @Test
+  public void parse_CrossProductFeedingKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // c's full key needs both sides: id from a, seq from b; the cross product only feeds Gets of c
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, c.name AS other FROM t a, t b, t c "
+                + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c",
+            "    -> Nested Loop Join (no condition)",
+            "      -> ScalarDB ScanAll ns.t conditions=[seq = 1] "
+                + "projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB Scan ns.t partitionKey={id=5} "
+                + "projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
+  public void parse_FeedingCrossProductAndUnavoidableOne_ShouldKeepWrittenOrder() throws Exception {
+    // a x b feeds Gets of c; d crosses too, but nothing ties d or e to a, b, c, so no order avoids
+    // it, and a new order would undo the feeding one
+    String query =
+        "SELECT c.name, e.name AS other FROM t a, t b, t c, t d, t e "
+            + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq "
+            + "AND d.seq = 3 AND e.id = d.id";
+    Plan plan = parser.parse(query);
+
+    assertThat(parser.explain(plan))
+        .contains(
+            "      -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c");
+  }
+
+  @Test
+  public void parse_CrossProductFeedingKeyedReadOfLaterSource_ShouldKeepWrittenOrder()
+      throws Exception {
+    // a x b feeds Gets of c, with d (which needs only a) written between them
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t d, t c "
+                + "WHERE a.seq = 1 AND b.id = 5 AND d.id = a.id AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .contains(
+            "  -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=b.seq} projections=[id, seq, name, price, active] AS c");
+  }
+
+  @Test
+  public void parse_ReorderThatLosesKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // c connects to a by price, but moving c before b turns its Get into a Scan of partition 7
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c "
+                + "WHERE b.id = 5 AND b.seq = 1 AND c.id = 7 AND c.seq = b.seq AND c.price = a.price");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains("ScalarDB Get ns.t partitionKey={id=7} clusteringKey={seq=b.seq} "))
+        .anyMatch(line -> line.contains("Nested Loop Join (no condition)"));
+  }
+
+  @Test
+  public void parse_FilteredCrossProductAndUnavoidableUnfilteredOne_ShouldKeepWrittenOrder()
+      throws Exception {
+    // as the filtered case, but d has no filter: no order avoids crossing d, so it is no reason to
+    // give up c's Get
+    Plan plan =
+        parser.parse(
+            "SELECT c.name, e.name AS other FROM t a, t b, t c, t d, t e "
+                + "WHERE a.seq = 1 AND b.id = 5 AND c.id = a.id AND c.seq = b.seq AND e.id = d.id");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=b.seq} "));
+  }
+
+  @Test
+  public void parse_UnfilteredCrossProductFeedingKeyedRead_ShouldReorder() throws Exception {
+    // as CH-benCHmark Q3: all of b is crossed with a to Get c; reordered, c is a Scan and b a Get
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c "
+                + "WHERE a.name = 'x' AND c.id = a.id AND c.seq = b.seq AND b.id = c.price");
+
+    assertThat(parser.explain(plan))
+        .noneMatch(line -> line.contains("Nested Loop Join (no condition)"))
+        .anyMatch(line -> line.contains("ScalarDB Scan ns.t partitionKey={id=a.id} "));
+  }
+
+  @Test
+  public void parse_CrossProductOfValuesFeedingKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // a VALUES list is small with no filter of its own
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, (VALUES (1), (2)) AS v(x), t c "
+                + "WHERE a.seq = 1 AND c.id = a.id AND c.seq = v.x");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains("ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=v.x} "));
+  }
+
+  @Test
+  public void parse_CrossProductOfDerivedTableFeedingKeyedRead_ShouldKeepWrittenOrder()
+      throws Exception {
+    // a derived table carries its filter inside
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, (SELECT seq FROM t WHERE id = 5) AS v, t c "
+                + "WHERE a.seq = 1 AND c.id = a.id AND c.seq = v.seq");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=v.seq} "));
+  }
+
+  @Test
+  public void parse_CrossProductFilteredBySubqueryFeedingKeyedRead_ShouldKeepWrittenOrder()
+      throws Exception {
+    // b's filter holds a subquery; it still restricts b
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c WHERE a.seq = 1 "
+                + "AND b.id IN (SELECT id FROM t WHERE name = 'x') AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=b.seq} "));
+  }
+
+  @Test
+  public void parse_CrossProductWhoseKeyedReadAnotherOrderKeeps_ShouldReorder() throws Exception {
+    // a x b feeds d's Get, but c (joined to a by price) gives d the same key, so a, c, d, b
+    Plan plan =
+        parser.parse(
+            "SELECT d.name FROM t a, t b, t c, t d "
+                + "WHERE c.price = a.price AND d.id = a.id AND d.seq = b.seq AND d.seq = c.seq");
+
+    assertThat(parser.explain(plan))
+        .noneMatch(line -> line.contains("Nested Loop Join (no condition)"))
+        .anyMatch(line -> line.contains("ScalarDB Get ns.t partitionKey={id=a.id} "));
+  }
+
+  @Test
+  public void parse_OuterJoinWithCrossProduct_ShouldKeepWrittenOrder() throws Exception {
+    for (String join : Arrays.asList("RIGHT", "FULL")) {
+      assertThat(
+              parser.explain(
+                  parser.parse(
+                      "SELECT a.name FROM t a JOIN t b ON true "
+                          + join
+                          + " JOIN t c ON c.id = a.id AND b.price = c.price")))
+          .as(join)
+          .anyMatch(line -> line.contains("Nested Loop Join ON true"));
+    }
+  }
+
+  @Test
+  public void parse_SelectStarOverReorderedSources_ShouldKeepWrittenColumnOrder() throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT * FROM t a, (SELECT name AS bn, price AS bp FROM t) b, t c "
+                + "WHERE c.id = a.id AND c.seq = 2 AND b.bp = c.price");
+
+    assertThat(parser.explain(plan).get(0))
+        .isEqualTo(
+            "Project [a.id, a.seq, a.name, a.price, a.active, b.bn, b.bp, "
+                + "c.id, c.seq, c.name, c.price, c.active]");
+    assertThat(parser.explain(plan)).anyMatch(line -> line.contains("Hash Join"));
+  }
+
+  @Test
+  public void parse_AvoidableCrossProductAfterTwoSources_ShouldReturnSameRowsAsConnectedOrder()
+      throws Exception {
+    // c crosses a, b although d connects to a: run as a, b, d, c
+    String written =
+        "SELECT a.name, b.name AS b, c.name AS c, d.name AS d FROM t a, t b, t c, t d "
+            + "WHERE b.id = a.id AND c.price = d.price AND d.id = a.id";
+    String connected = written.replace("t c, t d", "t d, t c");
+    Plan plan = parser.parse(written);
+
+    assertThat(parser.explain(plan)).isEqualTo(parser.explain(parser.parse(connected)));
+    stubTable(
+        Arrays.asList(
+            map(1, 1, "a", 1.0, true), map(1, 2, "b", 2.0, true), map(2, 1, "c", 1.0, true)));
+    List<Map<String, Object>> rows = plan.execute(transaction);
+    assertThat(rows).hasSize(14);
+    assertThat(rows)
+        .containsExactlyInAnyOrderElementsOf(parser.parse(connected).execute(transaction));
+  }
+
+  @Test
+  public void parse_ExplicitInnerJoinsWithCrossProduct_ShouldJoinConnectedSourceFirst()
+      throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a JOIN t b ON true "
+                + "JOIN t c ON c.id = a.id AND c.seq = 2 AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Filter true",
+            "    -> Hash Join ON c.price = b.price",
+            "      -> Lookup Join (per outer row): ScalarDB Get ns.t partitionKey={id=a.id} "
+                + "clusteringKey={seq=2} projections=[id, seq, name, price, active] AS c",
+            "        -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
+  public void parse_LeftJoinAfterCrossProduct_ShouldKeepWrittenOrder() throws Exception {
+    Plan plan =
+        parser.parse(
+            "SELECT a.name, b.name AS other FROM t a JOIN t b ON true "
+                + "LEFT JOIN t c ON c.id = a.id AND b.price = c.price");
+
+    assertThat(parser.explain(plan))
+        .containsExactly(
+            "Project [name, other]",
+            "  -> Left Lookup Join (per outer row): ScalarDB Scan ns.t partitionKey={id=a.id} "
+                + "projections=[id, seq, name, price, active] AS c",
+            "    -> Nested Loop Join ON true",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS a",
+            "      -> ScalarDB ScanAll ns.t projections=[id, seq, name, price, active] AS b");
+  }
+
+  @Test
   public void parse_JoinOnNonKeyColumns_ShouldUseHashJoin() throws Exception {
     Plan plan =
         parser.parse(

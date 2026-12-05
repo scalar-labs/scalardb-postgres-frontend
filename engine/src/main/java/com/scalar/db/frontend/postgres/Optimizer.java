@@ -29,6 +29,7 @@ final class Optimizer {
   private Optimizer() {}
 
   static void optimize(LogicalPlan plan) {
+    reorderJoins(plan);
     pushDownConditions(plan);
     orToInList(plan);
     inListLookups(plan);
@@ -36,6 +37,158 @@ final class Optimizer {
     lateConditions(plan);
     pushDownOr(plan);
     hashJoins(plan);
+  }
+
+  /**
+   * Inner joins of three or more sources are put in an order where each source is joined by an
+   * equality to the ones before it, when the written order would join one with no condition (a
+   * cross product) although a later one could join: {@code FROM item, supplier, stock WHERE i_id =
+   * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
+   * source is the first remaining one an equality connects; with none, the first remaining one. The
+   * written order is kept if some table gets a worse read in the new order ({@link #readLevel} from
+   * the sources before it) and every source it crosses but the new order joins by an equality is a
+   * non-table source or has its own filter, which suggests few rows: {@code FROM warehouse w, item
+   * i, stock s WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small
+   * inputs to Get stock by its full key, which the greedy order (w, s, i) would turn into a Scan of
+   * the warehouse's stock. CH-benCHmark Q3 crosses customer with all of new_order to Get oorder,
+   * and runs far faster reordered. All ON conjuncts move to the WHERE list, which is equivalent for
+   * inner joins.
+   */
+  static void reorderJoins(LogicalPlan plan) {
+    List<LogicalPlan.Source> sources = plan.sources;
+    if (sources.size() < 3) {
+      return;
+    }
+    for (LogicalPlan.Join join : plan.joins) {
+      if (join.kind != LogicalPlan.Join.Kind.INNER) {
+        return;
+      }
+    }
+    for (LogicalPlan.Source s : sources) {
+      if (s.lateral || !s.merged.isEmpty()) {
+        return; // LATERAL and USING depend on the sources before them
+      }
+    }
+    List<Expression> conjuncts = new ArrayList<>(plan.where);
+    for (LogicalPlan.Join join : plan.joins) {
+      conjuncts.addAll(join.on);
+    }
+    List<LogicalPlan.Source> placed = new ArrayList<>();
+    List<LogicalPlan.Source> remaining = new ArrayList<>(sources);
+    placed.add(remaining.remove(0));
+    boolean changed = false;
+    while (!remaining.isEmpty()) {
+      LogicalPlan.Source next = remaining.get(0);
+      for (LogicalPlan.Source r : remaining) {
+        if (connects(r, placed, conjuncts, plan)) {
+          next = r;
+          break;
+        }
+      }
+      changed |= next != remaining.get(0);
+      remaining.remove(next);
+      placed.add(next);
+    }
+    if (!changed) {
+      return;
+    }
+    boolean worse = false;
+    boolean crossesFiltered = true;
+    for (int i = 1; i < sources.size(); i++) {
+      LogicalPlan.Source s = sources.get(i);
+      worse |=
+          s.isTable()
+              && readLevel(s, bound(s, placed.subList(0, placed.indexOf(s)), conjuncts, plan))
+                  < readLevel(s, bound(s, sources.subList(0, i), conjuncts, plan));
+      // a cross product the new order removes; one no order can avoid says nothing about size
+      if (!connects(s, sources.subList(0, i), conjuncts, plan)
+          && connects(s, placed.subList(0, placed.indexOf(s)), conjuncts, plan)) {
+        crossesFiltered &= filtered(s, conjuncts, plan);
+      }
+    }
+    // ponytail: with no table statistics, a filter on every crossed table (or a non-table source)
+    // stands for "the cross product is small"; row estimates would decide this properly
+    if (worse && crossesFiltered) {
+      return; // the written order reads a table by more of its key, over small cross products
+    }
+    sources.clear();
+    sources.addAll(placed);
+    for (LogicalPlan.Join join : plan.joins) {
+      plan.where.addAll(join.on);
+      join.on.clear();
+    }
+  }
+
+  /**
+   * True if {@code s} is likely small: a VALUES list, function or derived table (small by intent,
+   * or filtered inside), or a table with a condition on it alone, a subquery's included.
+   */
+  private static boolean filtered(
+      LogicalPlan.Source s, List<Expression> conjuncts, LogicalPlan plan) {
+    if (!s.isTable()) {
+      return true;
+    }
+    for (Expression c : conjuncts) {
+      if (localSources(c, plan).equals(Collections.singleton(s))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The columns of {@code s} that equalities bind to constants or to the {@code before} ones. */
+  private static Set<String> bound(
+      LogicalPlan.Source s,
+      List<LogicalPlan.Source> before,
+      List<Expression> conjuncts,
+      LogicalPlan plan) {
+    Set<String> columns = new HashSet<>();
+    for (Expression c : conjuncts) {
+      if (!(c instanceof EqualsTo) || !QueryParser.subselects(c).isEmpty()) {
+        continue;
+      }
+      Expression[] sides = {
+        ((EqualsTo) c).getLeftExpression(), ((EqualsTo) c).getRightExpression()
+      };
+      for (int i = 0; i < 2; i++) {
+        if (QueryParser.isColumn(sides[i])
+            && s.qualifier.equals(qualifierOf(sides[i]))
+            && before.containsAll(localSources(sides[1 - i], plan))) {
+          columns.add(QueryParser.columnName(sides[i]));
+        }
+      }
+    }
+    return columns;
+  }
+
+  /** 2 if {@code bound} covers the primary key (a Get), 1 if a keyed Scan, 0 if neither. */
+  private static int readLevel(LogicalPlan.Source s, Set<String> bound) {
+    TableMetadata metadata = s.table().metadata;
+    if (bound.containsAll(metadata.getPartitionKeyNames())
+        && bound.containsAll(metadata.getClusteringKeyNames())) {
+      return 2;
+    }
+    return keyed(s, bound) ? 1 : 0;
+  }
+
+  /** True if an equality ties a column expression of {@code r} alone to the {@code placed} ones. */
+  private static boolean connects(
+      LogicalPlan.Source r,
+      List<LogicalPlan.Source> placed,
+      List<Expression> conjuncts,
+      LogicalPlan plan) {
+    for (Expression c : conjuncts) {
+      if (!(c instanceof EqualsTo) || !QueryParser.subselects(c).isEmpty()) {
+        continue;
+      }
+      Set<LogicalPlan.Source> a = localSources(((EqualsTo) c).getLeftExpression(), plan);
+      Set<LogicalPlan.Source> b = localSources(((EqualsTo) c).getRightExpression(), plan);
+      if (a.equals(Collections.singleton(r)) && !b.isEmpty() && placed.containsAll(b)
+          || b.equals(Collections.singleton(r)) && !a.isEmpty() && placed.containsAll(a)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
