@@ -46,12 +46,12 @@ final class Optimizer {
    * s_i_id AND su_suppkey = f(s_*)} runs as item, stock, supplier. Greedy, in FROM order: the next
    * source is the first remaining one an equality connects; with none, the first remaining one. The
    * written order is kept if some table gets a worse read in the new order ({@link #readLevel} from
-   * the sources before it) and every source it crosses but the new order joins by an equality has
-   * its own constant filter, which suggests few rows: {@code FROM warehouse w, item i, stock s
-   * WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small inputs to Get
-   * stock by its full key, which the greedy order (w, s, i) would turn into a Scan of the
-   * warehouse's stock. CH-benCHmark Q3 crosses customer with all of new_order to Get oorder, and
-   * runs far faster reordered. All ON conjuncts move to the WHERE list, which is equivalent for
+   * the sources before it) and every source it crosses but the new order joins by an equality is a
+   * non-table source or has its own filter, which suggests few rows: {@code FROM warehouse w, item
+   * i, stock s WHERE i.i_id < 3 AND s.s_w_id = w.w_id AND s.s_i_id = i.i_id} crosses two small
+   * inputs to Get stock by its full key, which the greedy order (w, s, i) would turn into a Scan of
+   * the warehouse's stock. CH-benCHmark Q3 crosses customer with all of new_order to Get oorder,
+   * and runs far faster reordered. All ON conjuncts move to the WHERE list, which is equivalent for
    * inner joins.
    */
   static void reorderJoins(LogicalPlan plan) {
@@ -106,8 +106,8 @@ final class Optimizer {
         crossesFiltered &= filtered(s, conjuncts, plan);
       }
     }
-    // ponytail: with no table statistics, a constant filter on every crossed source stands for
-    // "the cross product is small"; row estimates would decide this properly
+    // ponytail: with no table statistics, a filter on every crossed table (or a non-table source)
+    // stands for "the cross product is small"; row estimates would decide this properly
     if (worse && crossesFiltered) {
       return; // the written order reads a table by more of its key, over small cross products
     }
@@ -119,12 +119,17 @@ final class Optimizer {
     }
   }
 
-  /** True if a condition on {@code s} alone (with constants or parameters) restricts its rows. */
+  /**
+   * True if {@code s} is likely small: a VALUES list, function or derived table (small by intent,
+   * or filtered inside), or a table with a condition on it alone, a subquery's included.
+   */
   private static boolean filtered(
       LogicalPlan.Source s, List<Expression> conjuncts, LogicalPlan plan) {
+    if (!s.isTable()) {
+      return true;
+    }
     for (Expression c : conjuncts) {
-      if (QueryParser.subselects(c).isEmpty()
-          && localSources(c, plan).equals(Collections.singleton(s))) {
+      if (localSources(c, plan).equals(Collections.singleton(s))) {
         return true;
       }
     }

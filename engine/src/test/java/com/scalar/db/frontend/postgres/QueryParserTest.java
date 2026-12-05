@@ -1566,6 +1566,52 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CrossProductOfValuesFeedingKeyedRead_ShouldKeepWrittenOrder() throws Exception {
+    // a VALUES list is small with no filter of its own
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, (VALUES (1), (2)) AS v(x), t c "
+                + "WHERE a.seq = 1 AND c.id = a.id AND c.seq = v.x");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains("ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=v.x} "));
+  }
+
+  @Test
+  public void parse_CrossProductOfDerivedTableFeedingKeyedRead_ShouldKeepWrittenOrder()
+      throws Exception {
+    // a derived table carries its filter inside
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, (SELECT seq FROM t WHERE id = 5) AS v, t c "
+                + "WHERE a.seq = 1 AND c.id = a.id AND c.seq = v.seq");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=v.seq} "));
+  }
+
+  @Test
+  public void parse_CrossProductFilteredBySubqueryFeedingKeyedRead_ShouldKeepWrittenOrder()
+      throws Exception {
+    // b's filter holds a subquery; it still restricts b
+    Plan plan =
+        parser.parse(
+            "SELECT c.name FROM t a, t b, t c WHERE a.seq = 1 "
+                + "AND b.id IN (SELECT id FROM t WHERE name = 'x') AND c.id = a.id AND c.seq = b.seq");
+
+    assertThat(parser.explain(plan))
+        .anyMatch(
+            line ->
+                line.contains(
+                    "ScalarDB Get ns.t partitionKey={id=a.id} clusteringKey={seq=b.seq} "));
+  }
+
+  @Test
   public void parse_CrossProductWhoseKeyedReadAnotherOrderKeeps_ShouldReorder() throws Exception {
     // a x b feeds d's Get, but c (joined to a by price) gives d the same key, so a, c, d, b
     Plan plan =
