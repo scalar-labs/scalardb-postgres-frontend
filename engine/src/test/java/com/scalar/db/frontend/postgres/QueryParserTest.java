@@ -2420,6 +2420,25 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_GroupingExpressionWrittenAnotherWay_ShouldMatchLikePostgres() throws Exception {
+    // CH-benCHmark Q22: GROUP BY substring(x from 1 for 1) ... ORDER BY substring(x, 1, 1)
+    assertThat(
+            parser
+                .parse(
+                    "SELECT substring(v from 1 for 1) AS c, count(*) AS n"
+                        + " FROM (VALUES ('ab'), ('ac'), ('b')) AS x(v)"
+                        + " GROUP BY substring(v from 1 for 1) ORDER BY SUBSTRING(V, 1, 1) DESC")
+                .execute(transaction))
+        .containsExactly(map("c", "b", "n", 1L), map("c", "a", "n", 2L));
+    parser.parse("SELECT UPPER(name) FROM t GROUP BY upper(NAME)");
+    assertThatThrownBy(
+            () ->
+                parser.parse(
+                    "SELECT substring(name from 2 for 1) FROM t GROUP BY substring(name, 1, 1)"))
+        .hasMessageContaining("must appear in the GROUP BY clause");
+  }
+
+  @Test
   public void parse_InvalidGrouping_ShouldFailLikePostgres() throws Exception {
     assertThatThrownBy(() -> parser.parse("SELECT id, name FROM t GROUP BY id"))
         .hasMessageContaining("must appear in the GROUP BY clause");

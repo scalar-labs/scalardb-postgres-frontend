@@ -8398,7 +8398,7 @@ class QueryParser {
       for (Function g : groupingCalls(e)) {
         // GROUPING's arguments are this level's grouping expressions, as in PostgreSQL
         for (Expression a : g.getParameters()) {
-          if (plan.groupBy == null || !grouped(plan).contains(unwrap(a).toString())) {
+          if (plan.groupBy == null || !grouped(plan).contains(groupText(unwrap(a)))) {
             throw new PgException.Argument(
                 "42803",
                 "arguments to GROUPING must be grouping expressions of the associated query level");
@@ -8453,15 +8453,67 @@ class QueryParser {
     Set<String> grouped = new HashSet<>();
     if (plan.groupBy != null) {
       for (Expression g : plan.groupBy) {
-        grouped.add(unwrap(g).toString());
+        grouped.add(groupText(unwrap(g)));
       }
     }
     return grouped;
   }
 
+  /**
+   * An expression's text for matching against the GROUP BY list, as PostgreSQL matches: function
+   * names and unquoted identifiers in any case, and substring(s FROM n FOR m) as substring(s, n,
+   * m), so GROUP BY substring(x from 1 for 1) covers ORDER BY substring(X, 1, 1).
+   */
+  static String groupText(Expression e) {
+    StringBuilder out = new StringBuilder();
+    net.sf.jsqlparser.util.deparser.ExpressionDeParser text =
+        new net.sf.jsqlparser.util.deparser.ExpressionDeParser() {
+          @Override
+          public <S> StringBuilder visit(Function f, S context) {
+            // written into the text only: the parsed statement is cached and shared
+            net.sf.jsqlparser.expression.operators.relational.NamedExpressionList<?> named =
+                f.getNamedParameters();
+            if (named != null && f.getName().equalsIgnoreCase("substring") && positional(named)) {
+              builder.append("SUBSTRING(");
+              for (int i = 0; i < named.size(); i++) {
+                builder.append(i == 0 ? "" : ", ");
+                named.get(i).accept(this, context);
+              }
+              return builder.append(')');
+            }
+            int start = builder.length();
+            super.visit(f, context);
+            String name = f.getName();
+            if (builder.substring(start).startsWith(name)) {
+              builder.replace(start, start + name.length(), name.toUpperCase(Locale.ROOT));
+            }
+            return builder;
+          }
+
+          @Override
+          public <S> StringBuilder visit(net.sf.jsqlparser.schema.Column column, S context) {
+            String c = column.toString();
+            return builder.append(c.contains("\"") ? c : c.toLowerCase(Locale.ROOT));
+          }
+        };
+    text.setSelectVisitor(new net.sf.jsqlparser.util.deparser.SelectDeParser(text, out));
+    text.setBuilder(out);
+    e.accept(text, null);
+    return out.toString();
+  }
+
+  /** substring(s FROM n) and substring(s FROM n FOR m): the same as substring(s, n[, m]). */
+  private static boolean positional(
+      net.sf.jsqlparser.expression.operators.relational.NamedExpressionList<?> named) {
+    List<String> names = named.getNames();
+    return (names.size() == 2 || names.size() == 3)
+        && "from".equalsIgnoreCase(names.get(1))
+        && (names.size() == 2 || "for".equalsIgnoreCase(names.get(2)));
+  }
+
   private static void checkGrouped(Expression e, Set<String> grouped, LogicalPlan plan) {
     e = unwrap(e);
-    if (grouped.contains(e.toString())
+    if (grouped.contains(groupText(e))
         || (e instanceof Function && Evaluator.isAggregate((Function) e))
         || Evaluator.isFilteredAggregate(e)) {
       return;
@@ -8473,7 +8525,7 @@ class QueryParser {
       return;
     }
     for (net.sf.jsqlparser.schema.Column c : columnsOutsideAggregates(e)) {
-      if (c.getTable() == null || grouped.contains(c.toString()) || keyGrouped(c, grouped, plan)) {
+      if (c.getTable() == null || grouped.contains(groupText(c)) || keyGrouped(c, grouped, plan)) {
         continue;
       }
       throw new PgException.Argument(
@@ -8496,8 +8548,8 @@ class QueryParser {
       keys.addAll(s.target.metadata.getClusteringKeyNames());
       for (String key : keys) {
         if (!grouped.contains(
-            new net.sf.jsqlparser.schema.Column(new Table(c.getTable().getName()), key)
-                .toString())) {
+            groupText(
+                new net.sf.jsqlparser.schema.Column(new Table(c.getTable().getName()), key)))) {
           return false;
         }
       }
