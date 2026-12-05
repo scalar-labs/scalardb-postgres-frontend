@@ -30,6 +30,7 @@ audit	pg_catalog	array_to_string_395	1	IN	NO	NO	\N	anyarray	\N	\N	\N	\N	\N	\N	\N
 audit	pg_catalog	array_to_string_395	2	IN	NO	NO	\N	text	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	text	\N	\N	\N	\N	2	\N
 audit	pg_catalog	array_upper_2092	1	IN	NO	NO	\N	anyarray	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	anyarray	\N	\N	\N	\N	1	\N
 audit	pg_catalog	array_upper_2092	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
+audit	pg_catalog	ascii_1620	1	IN	NO	NO	\N	text	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	text	\N	\N	\N	\N	1	\N
 audit	pg_catalog	avg_2100	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
 audit	pg_catalog	avg_2101	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
 audit	pg_catalog	avg_2102	1	IN	NO	NO	\N	smallint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int2	\N	\N	\N	\N	1	\N

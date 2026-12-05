@@ -559,3 +559,5 @@ SELECT nth_value(x, 0) OVER () FROM (VALUES (1)) v(x);
 SELECT "E".* FROM emp AS "E" WHERE id <= 2 ORDER BY 1;
 -- @star_with_quoted_mixed_case_alias
 SELECT * FROM emp AS "E" JOIN dept AS "D" ON "D".id = "E".dept_id WHERE "E".id <= 2 ORDER BY 1;
+-- @ascii_code_points
+SELECT id, ascii(name) AS a, ascii(substring(name from 1 for 1)) AS b, ascii('') AS e, ascii('é') AS u, ascii(NULL) AS n FROM emp WHERE id <= 5 ORDER BY id;

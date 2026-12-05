@@ -466,6 +466,7 @@ final class Evaluator {
   static final Set<String> TEXT_FUNCTIONS =
       new java.util.HashSet<>(
           Arrays.asList(
+              "ASCII",
               "LENGTH",
               "CHAR_LENGTH",
               "CHARACTER_LENGTH",
@@ -4964,6 +4965,11 @@ final class Evaluator {
             throw new PgException.Argument("54000", "requested length too large");
           }
           return s.repeat(n);
+        }
+      case "ASCII":
+        {
+          String s = str(args, 0);
+          return s.isEmpty() ? 0L : (long) s.codePointAt(0); // UTF-8: the code point
         }
       case "CHR":
         {
