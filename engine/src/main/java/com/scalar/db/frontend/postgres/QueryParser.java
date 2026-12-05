@@ -3411,7 +3411,7 @@ class QueryParser {
    * Whether the query calls a function pg_proc marks volatile (random(), clock_timestamp(), ...),
    * from its text: a name in a literal counts too, which only refuses more.
    */
-  private static boolean callsVolatile(Object query) {
+  static boolean callsVolatile(Object query) {
     Matcher m = CALL.matcher(query.toString());
     while (m.find()) {
       for (Builtins.Function f : Builtins.overloads(m.group(1))) {
