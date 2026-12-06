@@ -2436,6 +2436,11 @@ public class QueryParserTest {
                 parser.parse(
                     "SELECT substring(name from 2 for 1) FROM t GROUP BY substring(name, 1, 1)"))
         .hasMessageContaining("must appear in the GROUP BY clause");
+    // under ROLLUP execution nulls the total row's expression by its exact text: refused, not a
+    // wrong non-NULL total
+    assertThatThrownBy(
+            () -> parser.parse("SELECT UPPER(name), count(*) FROM t GROUP BY ROLLUP(upper(name))"))
+        .hasMessageContaining("must appear in the GROUP BY clause");
   }
 
   @Test

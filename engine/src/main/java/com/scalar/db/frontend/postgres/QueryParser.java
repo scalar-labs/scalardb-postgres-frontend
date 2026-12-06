@@ -8398,7 +8398,7 @@ class QueryParser {
       for (Function g : groupingCalls(e)) {
         // GROUPING's arguments are this level's grouping expressions, as in PostgreSQL
         for (Expression a : g.getParameters()) {
-          if (plan.groupBy == null || !grouped(plan).contains(groupText(unwrap(a)))) {
+          if (plan.groupBy == null || !grouped(plan).contains(groupKey(plan, unwrap(a)))) {
             throw new PgException.Argument(
                 "42803",
                 "arguments to GROUPING must be grouping expressions of the associated query level");
@@ -8453,10 +8453,18 @@ class QueryParser {
     Set<String> grouped = new HashSet<>();
     if (plan.groupBy != null) {
       for (Expression g : plan.groupBy) {
-        grouped.add(groupText(unwrap(g)));
+        grouped.add(groupKey(plan, unwrap(g)));
       }
     }
     return grouped;
+  }
+
+  /**
+   * The text a grouping expression is matched by. Under ROLLUP, CUBE and GROUPING SETS execution
+   * nulls the rolled-up expressions by their exact text, so the check matches that way too.
+   */
+  private static String groupKey(LogicalPlan plan, Expression e) {
+    return plan.groupingSets != null ? e.toString() : groupText(e);
   }
 
   /**
@@ -8513,7 +8521,7 @@ class QueryParser {
 
   private static void checkGrouped(Expression e, Set<String> grouped, LogicalPlan plan) {
     e = unwrap(e);
-    if (grouped.contains(groupText(e))
+    if (grouped.contains(groupKey(plan, e))
         || (e instanceof Function && Evaluator.isAggregate((Function) e))
         || Evaluator.isFilteredAggregate(e)) {
       return;
@@ -8525,7 +8533,9 @@ class QueryParser {
       return;
     }
     for (net.sf.jsqlparser.schema.Column c : columnsOutsideAggregates(e)) {
-      if (c.getTable() == null || grouped.contains(groupText(c)) || keyGrouped(c, grouped, plan)) {
+      if (c.getTable() == null
+          || grouped.contains(groupKey(plan, c))
+          || keyGrouped(c, grouped, plan)) {
         continue;
       }
       throw new PgException.Argument(
@@ -8548,7 +8558,8 @@ class QueryParser {
       keys.addAll(s.target.metadata.getClusteringKeyNames());
       for (String key : keys) {
         if (!grouped.contains(
-            groupText(
+            groupKey(
+                plan,
                 new net.sf.jsqlparser.schema.Column(new Table(c.getTable().getName()), key)))) {
           return false;
         }
