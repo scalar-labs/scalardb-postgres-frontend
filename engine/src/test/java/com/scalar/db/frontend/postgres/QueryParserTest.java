@@ -1566,6 +1566,21 @@ public class QueryParserTest {
   }
 
   @Test
+  public void conjuncts_VolatileBetween_ShouldNotSplit() throws Exception {
+    // random() BETWEEN 0.25 AND 0.75 split in two would draw random() twice
+    assertThat(
+            QueryParser.conjuncts(
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parseCondExpression(
+                    "random() BETWEEN 0.25 AND 0.75")))
+        .hasSize(1);
+    assertThat(
+            QueryParser.conjuncts(
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parseCondExpression(
+                    "id BETWEEN 1 AND 2")))
+        .hasSize(2);
+  }
+
+  @Test
   public void parse_FactoredOr_ShouldReturnRowsLikeThreeValuedLogic() throws Exception {
     String from =
         "SELECT x.k, y.v FROM (VALUES (1, 'a'), (2, NULL), (NULL, 'c')) AS x(k, s),"

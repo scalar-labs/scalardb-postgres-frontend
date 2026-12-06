@@ -7593,7 +7593,10 @@ class QueryParser {
       split(((AndExpression) e).getRightExpression(), out);
     } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.Between
         && !((net.sf.jsqlparser.expression.operators.relational.Between) e).isNot()
-        && !((net.sf.jsqlparser.expression.operators.relational.Between) e).isUsingSymmetric()) {
+        && !((net.sf.jsqlparser.expression.operators.relational.Between) e).isUsingSymmetric()
+        // x once: random() BETWEEN 0 AND 0.5 must not draw twice
+        && !callsVolatile(
+            ((net.sf.jsqlparser.expression.operators.relational.Between) e).getLeftExpression())) {
       // x BETWEEN a AND b = x >= a AND x <= b, so that both bounds can be pushed down
       net.sf.jsqlparser.expression.operators.relational.Between b =
           (net.sf.jsqlparser.expression.operators.relational.Between) e;
