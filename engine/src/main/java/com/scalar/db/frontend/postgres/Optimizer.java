@@ -13,10 +13,12 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
 import net.sf.jsqlparser.expression.Expression;
+import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
 import net.sf.jsqlparser.expression.operators.relational.InExpression;
+import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 
@@ -29,6 +31,7 @@ final class Optimizer {
   private Optimizer() {}
 
   static void optimize(LogicalPlan plan) {
+    factorOr(plan);
     reorderJoins(plan);
     pushDownConditions(plan);
     orToInList(plan);
@@ -365,6 +368,58 @@ final class Optimizer {
       terms.add(term);
     }
     return terms;
+  }
+
+  /**
+   * A conjunct every branch of an OR has moves out of it: {@code (a AND x) OR (a AND y)} is {@code
+   * a AND (x OR y)}, which holds in three-valued logic too. A join condition repeated in each
+   * branch (CH-benCHmark Q19) then joins the tables instead of filtering their cross product. A
+   * branch left with nothing makes the OR true, so it goes. Conjuncts are compared by their text,
+   * and one calling a volatile function stays, since each branch would call it.
+   */
+  static void factorOr(LogicalPlan plan) {
+    for (int i = 0; i < plan.where.size(); i++) {
+      List<Expression> branches = disjuncts(plan.where.get(i));
+      if (branches.size() < 2) {
+        continue;
+      }
+      List<List<Expression>> terms = new ArrayList<>();
+      for (Expression b : branches) {
+        terms.add(QueryParser.conjuncts(b));
+      }
+      Map<String, Expression> common = new LinkedHashMap<>();
+      for (Expression c : terms.get(0)) {
+        String text = c.toString();
+        if (!QueryParser.callsVolatile(c)
+            && terms.stream().allMatch(t -> t.stream().anyMatch(x -> x.toString().equals(text)))) {
+          common.putIfAbsent(text, c);
+        }
+      }
+      if (common.isEmpty()) {
+        continue;
+      }
+      Expression rest = null;
+      for (List<Expression> t : terms) {
+        Expression and = null;
+        for (Expression x : t) {
+          if (!common.containsKey(x.toString())) {
+            x = x instanceof OrExpression ? new ParenthesedExpressionList<>(x) : x;
+            and = and == null ? x : new AndExpression(and, x);
+          }
+        }
+        if (and == null) { // this branch is just the common part
+          rest = null;
+          break;
+        }
+        rest = rest == null ? and : new OrExpression(rest, and);
+      }
+      plan.where.remove(i);
+      plan.where.addAll(i, common.values());
+      i += common.size() - 1;
+      if (rest != null) {
+        plan.where.add(++i, rest);
+      }
+    }
   }
 
   private static List<Expression> disjuncts(Expression e) {

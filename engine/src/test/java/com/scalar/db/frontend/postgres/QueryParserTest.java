@@ -1553,6 +1553,55 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_JoinConditionInEveryOrBranch_ShouldJoinByIt() throws Exception {
+    // CH-benCHmark Q19 repeats the join condition in each branch
+    Plan plan =
+        parser.parse(
+            "SELECT a.name FROM t a, t b "
+                + "WHERE (b.id = a.price AND a.name = 'x') OR (b.id = a.price AND b.name = 'y')");
+
+    assertThat(parser.explain(plan))
+        .noneMatch(line -> line.contains("Nested Loop Join (no condition)"))
+        .anyMatch(line -> line.contains("partitionKey={id=a.price}"));
+  }
+
+  @Test
+  public void conjuncts_VolatileBetween_ShouldNotSplit() throws Exception {
+    // random() BETWEEN 0.25 AND 0.75 split in two would draw random() twice
+    assertThat(
+            QueryParser.conjuncts(
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parseCondExpression(
+                    "random() BETWEEN 0.25 AND 0.75")))
+        .hasSize(1);
+    assertThat(
+            QueryParser.conjuncts(
+                net.sf.jsqlparser.parser.CCJSqlParserUtil.parseCondExpression(
+                    "id BETWEEN 1 AND 2")))
+        .hasSize(2);
+  }
+
+  @Test
+  public void parse_FactoredOr_ShouldReturnRowsLikeThreeValuedLogic() throws Exception {
+    String from =
+        "SELECT x.k, y.v FROM (VALUES (1, 'a'), (2, NULL), (NULL, 'c')) AS x(k, s),"
+            + " (VALUES (1, 10), (2, 20), (NULL, 30)) AS y(k, v) WHERE ";
+    assertThat(
+            parser
+                .parse(
+                    from
+                        + "(x.k = y.k AND x.s = 'a') OR (x.k = y.k AND x.s IS NULL)"
+                        + " OR (y.v > 15 AND x.k = y.k) ORDER BY 1")
+                .execute(transaction))
+        .containsExactly(map("k", 1L, "v", 10L), map("k", 2L, "v", 20L));
+    // a branch that is only the common part keeps every row it matches
+    assertThat(
+            parser
+                .parse(from + "x.k = y.k OR (x.k = y.k AND x.s = 'zz') ORDER BY 1")
+                .execute(transaction))
+        .containsExactly(map("k", 1L, "v", 10L), map("k", 2L, "v", 20L));
+  }
+
+  @Test
   public void parse_UnfilteredCrossProductFeedingKeyedRead_ShouldReorder() throws Exception {
     // as CH-benCHmark Q3: all of b is crossed with a to Get c; reordered, c is a Scan and b a Get
     Plan plan =
