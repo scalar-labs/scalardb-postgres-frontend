@@ -85,6 +85,51 @@ public class QueryProcessorTest {
   }
 
   @Test
+  public void views_ShouldLastForTheSessionAndRollBackWithTheTransaction() throws Exception {
+    processor.execute("CREATE VIEW v (n, m) AS SELECT x, x * 2 FROM (VALUES (1), (2)) AS s(x)");
+    assertThat(processor.execute("SELECT n, m FROM v WHERE n = 2"))
+        .containsExactly(Map.of("n", 2L, "m", 4L));
+    processor.execute("CREATE VIEW w AS SELECT sum(m) AS total FROM v");
+    assertThat(processor.execute("SELECT total FROM w"))
+        .containsExactly(Collections.singletonMap("total", 6L));
+    assertThat(
+            processor.execute("WITH v AS (SELECT 9 AS n) SELECT n FROM v")) // a WITH query hides it
+        .containsExactly(Collections.singletonMap("n", 9L));
+    assertThatThrownBy(() -> processor.execute("DROP VIEW v"))
+        .hasMessageContaining("other objects depend on it");
+    // Q15's shape: the view's GROUP BY k is its own output column, not the reading query's k
+    processor.execute(
+        "CREATE VIEW g (k, c) AS SELECT x % 2 AS k, count(*) AS c"
+            + " FROM (VALUES (1), (2), (3)) AS s(x) GROUP BY k");
+    assertThat(processor.execute("SELECT k, c FROM g WHERE c = (SELECT max(c) FROM g)"))
+        .containsExactly(Map.of("k", 1L, "c", 2L));
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW v AS SELECT 1"))
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW t AS SELECT 1")) // a table's name
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE OR REPLACE VIEW v AS SELECT * FROM w"))
+        .hasMessageContaining("infinite recursion");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW bad AS SELECT nope FROM v"))
+        .hasMessageContaining("nope");
+
+    // BenchBase's CH Q15: CREATE, SELECT and DROP VIEW in one transaction; ROLLBACK undoes CREATE
+    processor.execute("BEGIN");
+    processor.execute("CREATE VIEW r AS SELECT 1 AS one");
+    assertThat(processor.execute("SELECT one FROM r"))
+        .containsExactly(Collections.singletonMap("one", 1L));
+    processor.execute("ROLLBACK");
+    assertThatThrownBy(() -> processor.execute("SELECT one FROM r")).hasMessageContaining("r");
+    processor.execute("BEGIN");
+    processor.execute("DROP VIEW w");
+    processor.execute("COMMIT");
+    processor.execute("DROP VIEW v");
+    processor.execute("DROP VIEW IF EXISTS v");
+    assertThatThrownBy(() -> processor.execute("DROP VIEW v"))
+        .hasMessageContaining("does not exist");
+    verify(transaction, never()).put(any(com.scalar.db.api.Put.class)); // nothing stored
+  }
+
+  @Test
   public void autoCommitWrite_CommitFailed_ShouldRollBackOnlyWhenTheOutcomeIsKnown()
       throws Exception {
     // a write that reads first runs in a transaction of its own (a key alone is a one-shot mutate)
