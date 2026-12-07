@@ -196,12 +196,17 @@ public class QueryProcessor {
       Pattern.compile(
           "(?is)^\\s*(?:SET|RESET)\\s+(?:(?:SESSION|LOCAL)\\s+)?(?:ROLE\\b|SESSION\\s+AUTHORIZATION|SESSION_AUTHORIZATION\\b)");
 
-  // back to the user who logged in: the only user an authenticated session runs as anyway
+  // back to the user who logged in, in every spelling: the only user a session runs as anyway, so
+  // it changes nothing (group 1: LOCAL)
   private static final Pattern IDENTITY_DEFAULT =
       Pattern.compile(
-          "(?is)(?:SET\\s+(?:(?:SESSION|LOCAL)\\s+)?SESSION\\s+AUTHORIZATION\\s+DEFAULT"
-              + "|RESET\\s+(?:SESSION\\s+AUTHORIZATION|SESSION_AUTHORIZATION))");
-  private static final Pattern CLOSE = Pattern.compile("(?is)CLOSE\\s+(.+?)");
+          "(?is)SET\\s+(?:SESSION\\s+|(LOCAL)\\s+)?"
+              + "(?:SESSION\\s+AUTHORIZATION\\s+DEFAULT|SESSION_AUTHORIZATION\\s*(?:=|TO)\\s*DEFAULT)"
+              + "|RESET\\s+(?:SESSION\\s+AUTHORIZATION|SESSION_AUTHORIZATION)");
+  private static final String IDENTIFIER = "(?:[A-Za-z_][\\w$]*|\"(?:[^\"]|\"\")+\")";
+  private static final Pattern CLOSE = Pattern.compile("(?is)CLOSE\\s+(ALL|" + IDENTIFIER + ")");
+  private static final Pattern UNLISTEN =
+      Pattern.compile("(?is)UNLISTEN\\s+(?:\\*|" + IDENTIFIER + ")");
 
   @Nullable private Authenticator.Identity identity; // the authenticated user, if any
 
@@ -300,9 +305,14 @@ public class QueryProcessor {
 
   /** Records SET and RESET in the session settings; returns a warning for the client, if any. */
   @Nullable private String setting(String sql) {
-    if (identity != null
-        && SET_IDENTITY.matcher(sql).find()
-        && !IDENTITY_DEFAULT.matcher(QueryParser.trimStatement(sql)).matches()) {
+    Matcher identityDefault = IDENTITY_DEFAULT.matcher(QueryParser.trimStatement(sql));
+    if (identityDefault.matches()) {
+      // Npgsql's pool reset sends SET SESSION AUTHORIZATION DEFAULT (issue 32)
+      return identityDefault.group(1) != null && !inTransaction()
+          ? WARNING + "SET LOCAL can only be used in transaction blocks"
+          : null;
+    }
+    if (identity != null && SET_IDENTITY.matcher(sql).find()) {
       // session_authorization and current_role would lie about who the calls run as
       throw new PgException.Argument(
           "0A000",
@@ -960,7 +970,10 @@ public class QueryProcessor {
           // no cursors here (DECLARE is not supported), so CLOSE ALL closes nothing; Npgsql's
           // pool reset sends it (issue 32)
           Matcher close = CLOSE.matcher(QueryParser.trimStatement(sql));
-          if (close.matches() && !close.group(1).equalsIgnoreCase("ALL")) {
+          if (!close.matches()) {
+            throw new IllegalArgumentException("Invalid SQL: " + QueryParser.quoted(sql));
+          }
+          if (!close.group(1).equalsIgnoreCase("ALL")) {
             throw new PgException.Argument(
                 "34000", "cursor \"" + close.group(1) + "\" does not exist");
           }
@@ -968,6 +981,9 @@ public class QueryProcessor {
           return new Rows(null, Plan.Cursor.EMPTY);
         }
       case "UNLISTEN":
+        if (!UNLISTEN.matcher(QueryParser.trimStatement(sql)).matches()) {
+          throw new IllegalArgumentException("Invalid SQL: " + QueryParser.quoted(sql));
+        }
         lastCommandTag = "UNLISTEN"; // no LISTEN here, so nothing to stop listening to
         return new Rows(null, Plan.Cursor.EMPTY);
       case "SAVEPOINT":

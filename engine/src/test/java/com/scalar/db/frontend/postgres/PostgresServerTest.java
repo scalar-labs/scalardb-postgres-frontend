@@ -825,6 +825,14 @@ public class PostgresServerTest {
       // back to the user who logged in, which the session already is: Npgsql's pool reset
       statement.execute("SET SESSION AUTHORIZATION DEFAULT");
       statement.execute("RESET SESSION AUTHORIZATION");
+      statement.execute("RESET SESSION_AUTHORIZATION");
+      statement.execute("SET session_authorization TO DEFAULT");
+      assertSqlState(statement, "SET session_authorization TO 'bob'", "0A000");
+      try (ResultSet rs = statement.executeQuery("SELECT current_user, session_user")) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getString(1)).isEqualTo("alice");
+        assertThat(rs.getString(2)).isEqualTo("alice");
+      }
       try (ResultSet rs = statement.executeQuery("SELECT pg_advisory_unlock_all()")) {
         assertThat(rs.getMetaData().getColumnTypeName(1)).isEqualTo("void");
         assertThat(rs.next()).isTrue();

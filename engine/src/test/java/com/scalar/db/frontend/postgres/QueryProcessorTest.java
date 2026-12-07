@@ -495,6 +495,29 @@ public class QueryProcessorTest {
     assertThatThrownBy(() -> processor.execute("CLOSE c"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("cursor \"c\" does not exist");
+
+    // the other spellings of "back to the login user" change nothing too
+    processor.execute("RESET SESSION AUTHORIZATION");
+    processor.execute("RESET SESSION_AUTHORIZATION");
+    processor.execute("SET session_authorization TO DEFAULT");
+    processor.execute("SET SESSION session_authorization = DEFAULT");
+    assertThat(processor.open("SET LOCAL SESSION AUTHORIZATION DEFAULT").notices())
+        .containsExactly(
+            QueryProcessor.WARNING + "SET LOCAL can only be used in transaction blocks");
+    processor.execute("BEGIN");
+    assertThat(processor.open("SET LOCAL SESSION AUTHORIZATION DEFAULT").notices()).isEmpty();
+    processor.execute("ROLLBACK");
+
+    // what PostgreSQL's grammar refuses is refused here too
+    for (String bad :
+        new String[] {"CLOSE", "CLOSE a b", "UNLISTEN", "UNLISTEN 1 2 3"}) {
+      assertThatThrownBy(() -> processor.execute(bad))
+          .as(bad)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageStartingWith("Invalid SQL");
+    }
+    processor.execute("UNLISTEN channel");
+    processor.execute("UNLISTEN \"Channel\"");
   }
 
   private static ResultImpl idRow(int id) {
