@@ -1334,8 +1334,9 @@ class QueryParser {
       if (statement instanceof net.sf.jsqlparser.statement.UnsupportedStatement) {
         // JSQLParser gives up on some statements without an error (CREATE TABLE sample (...,
         // settings TEXT)): names quoted may still parse; if not, the statement stays unsupported
-        String named = quotedNames(sql);
-        if (!named.equals(escapeStringQuotes(sql))) {
+        String cast = castsInAny(sql);
+        String named = quotedNames(cast);
+        if (!named.equals(escapeStringQuotes(cast))) {
           try {
             Statement retried = parseWithin(parser(named).withAllowComplexParsing(true), deadline);
             if (!(retried instanceof net.sf.jsqlparser.statement.UnsupportedStatement)) {
@@ -1504,7 +1505,9 @@ class QueryParser {
           + "|verify|xmlserialize|xor)";
   // (?U): a word's edges are Unicode letters, so that prüfile is one name, not prü and file.
   // Before ( the word is a function call, except where a table is named: INSERT INTO sample (id),
-  // CREATE TABLE IF NOT EXISTS sample (...), CREATE INDEX ON sample (id).
+  // CREATE TABLE IF NOT EXISTS sample (...), CREATE INDEX ON sample (id); and so where a CTE or
+  // an alias is named with its columns (WITH sample (a) AS (...), ..., AS sample(n)) and after a
+  // qualifier ("ns".sample (id), as the quoted name ends the code before it).
   // There a few more words fail too (CREATE TABLE values (...)), which elsewhere are PostgreSQL's
   // syntax (VALUES, GROUPING SETS, json_object('a' VALUE 1)); if is left alone, as in CREATE
   // TABLE IF NOT EXISTS
@@ -1512,7 +1515,11 @@ class QueryParser {
       Pattern.compile(
           "(?iU)(?<=\\b(?:INTO|TABLE|EXISTS|UPDATE|FROM|JOIN|REFERENCES|ON)\\s{1,64}(?:[\\w\"$]{1,63}\\.)?)"
               + DIALECT_WORDS.replace(")", "|grouping|top|value|values)")
-              + "(?![\\w\"$])|(?<![\\w\"$])"
+              + "(?![\\w\"$])|(?<=\\.|\\b(?:WITH|RECURSIVE|AS)\\s{1,64})"
+              + DIALECT_WORDS
+              + "(?![\\w\"$])|(?<=,\\s{0,64})"
+              + DIALECT_WORDS
+              + "(?=\\s*\\([^()]*\\)\\s*AS\\s*(?:\\(|NOT\\b|MATERIALIZED\\b))|(?<![\\w\"$])"
               + DIALECT_WORDS
               + "(?![\\w\"$])(?!\\s*\\()");
   // Type names JSQLParser reads as the start of a type where a column is named: quoted only where
@@ -1526,7 +1533,7 @@ class QueryParser {
               + "|[,(=<>+\\-*/%|!~^&#@]\\s{0,64}))(bigint|blob|bool|bytea|decimal|double|enum|float"
               + "|float4|float8|hugeint|int|int1|int2|int4|int8|integer|long|map|numeric|nvarchar|real"
               + "|short|smallint|tinyint|ubigint|uhugeint|uinteger|usmallint|utinyint|uuid|varbinary"
-              + "|varchar)(?![\\w\"$])(?!\\s*(?:\\(|\\[|'|\u0000|precision\\b))");
+              + "|varchar)(?![\\w\"$])(?!\\s*(?:\\(|\\[|(?:[EeBbXxNn]|[Uu]&)?(?:'|\u0000)|precision\\b))");
 
   /**
    * The statement with the names above quoted, as PostgreSQL reads them: lower case. E'...' strings
@@ -1537,9 +1544,10 @@ class QueryParser {
         escapeStringQuotes(sql),
         code -> {
           StringBuilder out = new StringBuilder(code.length());
-          Matcher m = DIALECT_KEYWORD.matcher(code);
+          // the star first, as normalize cannot see it after a name quoted here (FROM sample*)
+          Matcher m = DIALECT_KEYWORD.matcher(code.replaceAll(INHERITANCE_STAR, "$1"));
           while (m.find()) {
-            String word = m.group(1) != null ? m.group(1) : m.group(2);
+            String word = m.group();
             m.appendReplacement(out, "\"" + word.toLowerCase(Locale.ROOT) + "\"");
           }
           m.appendTail(out);
@@ -1554,6 +1562,10 @@ class QueryParser {
         });
   }
 
+  // FROM t*: t and its child tables, which here are none
+  private static final String INHERITANCE_STAR =
+      "(?i)((?:\\b(?:FROM|JOIN)|,)\\s+[A-Za-z_]\\w*+(?:\\.[A-Za-z_]\\w*+)?)\\s*\\*(?=\\s*(?:,|\\)|$|\\b(?:AS|ON|USING|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT|WINDOW|FOR)\\b))";
+
   /** Rewrites PostgreSQL syntax that JSQLParser does not accept. */
   static String normalize(String sql) {
     return parenthesisedJsonOperands(
@@ -1565,9 +1577,7 @@ class QueryParser {
                     .replaceAll(
                         "(?i)\\b(FROM|JOIN|UPDATE|INTO|USING|TABLE|,)(\\s+)ONLY\\s+(?=[A-Za-z_\"])",
                         "$1$2")
-                    .replaceAll(
-                        "(?i)((?:\\b(?:FROM|JOIN)|,)\\s+[A-Za-z_]\\w*+(?:\\.[A-Za-z_]\\w*+)?)\\s*\\*(?=\\s*(?:,|\\)|$|\\b(?:AS|ON|USING|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT|WINDOW|FOR)\\b))",
-                        "$1")
+                    .replaceAll(INHERITANCE_STAR, "$1")
                     // LIKE as pgjdbc 42.7.15's metadata queries write it; JSQLParser reads a bare
                     // ~~
                     // as ~ applied to ~x

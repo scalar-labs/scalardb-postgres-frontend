@@ -36,6 +36,10 @@ public class KeywordIdentifiersTest {
     "CREATE TABLE %s (id INT PRIMARY KEY, settings TEXT)",
     "CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, settings TEXT)",
     "CREATE INDEX ON %s (id)",
+    "WITH %s (a) AS (SELECT 1) SELECT a FROM %<s",
+    "SELECT n FROM generate_series(1, 2) AS %s(n)",
+    "INSERT INTO \"ns\".%s (id) VALUES (1)",
+    "SELECT id FROM %s*",
   };
 
   // JSQLParser's TYPE_ tokens match type names rather than one word each
@@ -53,14 +57,16 @@ public class KeywordIdentifiersTest {
   // parser: as names they still need quotes, in the shapes listed
   private static final Map<String, Set<Integer>> STILL_REFUSED =
       Map.of(
-          "between", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14),
-          "current", Set.of(0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
+          "between", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18),
+          "current", Set.of(0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18),
           "exclude", Set.of(0),
           "if", Set.of(8, 12),
-          "exists", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14),
+          "exists", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18),
+          // WITH recursive (a) is WITH RECURSIVE to PostgreSQL too
+          "recursive", Set.of(15),
           "set", Set.of(7, 8, 11, 12),
-          "unbounded", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
-          "unknown", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14));
+          "unbounded", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18),
+          "unknown", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18));
 
   @Test
   public void quotedNames_ShouldQuoteNamesOnly() {
@@ -82,6 +88,18 @@ public class KeywordIdentifiersTest {
         .isEqualTo("INSERT INTO \"sample\" (id) VALUES (1)");
     assertThat(QueryParser.quotedNames("INSERT INTO ns.settings (id) SELECT id FROM csv"))
         .isEqualTo("INSERT INTO ns.\"settings\" (id) SELECT id FROM \"csv\"");
+    // a CTE or an alias named with its columns, after a quoted qualifier, with inheritance's star
+    assertThat(
+            QueryParser.quotedNames(
+                "WITH sample (a) AS (SELECT 1), csv (b) AS NOT MATERIALIZED (SELECT 2)"
+                    + " SELECT n FROM sample, generate_series(1, 2) AS settings(n)"))
+        .isEqualTo(
+            "WITH \"sample\" (a) AS (SELECT 1), \"csv\" (b) AS NOT MATERIALIZED (SELECT 2)"
+                + " SELECT n FROM \"sample\", generate_series(1, 2) AS \"settings\"(n)");
+    assertThat(QueryParser.quotedNames("INSERT INTO \"ns\".sample (id) VALUES (1)"))
+        .isEqualTo("INSERT INTO \"ns\".\"sample\" (id) VALUES (1)");
+    assertThat(QueryParser.quotedNames("SELECT id FROM sample* WHERE id = 1"))
+        .isEqualTo("SELECT id FROM \"sample\" WHERE id = 1");
     // a type name as a column wherever an expression starts
     assertThat(
             QueryParser.quotedNames(
@@ -94,6 +112,7 @@ public class KeywordIdentifiersTest {
     for (String unchanged :
         new String[] {
           "SELECT x::uuid, CAST(y AS int), int '5', double precision '1.5' FROM t",
+          "SELECT bytea E'\\\\xff', bytea X'ff', varchar U&'d\\0061t', a, xor(1, 2) AS b FROM t",
           "SELECT 'sample', \"sample\", $$ sample $$, sample_rate FROM t -- sample",
           "SELECT xor(1, 2), final(x) FROM t",
           // a word inside a name with non-ASCII letters is part of it
