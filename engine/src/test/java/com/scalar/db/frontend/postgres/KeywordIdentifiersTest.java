@@ -31,6 +31,11 @@ public class KeywordIdentifiersTest {
     "SELECT %s.id FROM t %<s",
     "CREATE TABLE %s (id INT PRIMARY KEY)",
     "SELECT id FROM %s",
+    "INSERT INTO %s (id) VALUES (1)",
+    "UPDATE %s SET id = 2 WHERE id = 1",
+    "CREATE TABLE %s (id INT PRIMARY KEY, settings TEXT)",
+    "CREATE TABLE IF NOT EXISTS %s (id INT PRIMARY KEY, settings TEXT)",
+    "CREATE INDEX ON %s (id)",
   };
 
   // JSQLParser's TYPE_ tokens match type names rather than one word each
@@ -48,13 +53,14 @@ public class KeywordIdentifiersTest {
   // parser: as names they still need quotes, in the shapes listed
   private static final Map<String, Set<Integer>> STILL_REFUSED =
       Map.of(
-          "between", Set.of(0, 1, 2, 3, 4, 5, 7, 9),
-          "current", Set.of(0, 4, 5, 6, 7, 9),
+          "between", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14),
+          "current", Set.of(0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
           "exclude", Set.of(0),
-          "exists", Set.of(0, 1, 2, 3, 4, 5, 7, 9),
-          "set", Set.of(7),
-          "unbounded", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 9),
-          "unknown", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 9));
+          "if", Set.of(8, 12),
+          "exists", Set.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14),
+          "set", Set.of(7, 8, 11, 12),
+          "unbounded", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14),
+          "unknown", Set.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14));
 
   @Test
   public void quotedNames_ShouldQuoteNamesOnly() {
@@ -65,11 +71,33 @@ public class KeywordIdentifiersTest {
             QueryParser.quotedNames(
                 "CREATE TABLE t (id int PRIMARY KEY, uuid uuid, n numeric(10, 2), a int[])"))
         .isEqualTo("CREATE TABLE t (id int PRIMARY KEY, \"uuid\" uuid, n numeric(10, 2), a int[])");
+    // the text of an E'...' string is never taken for code (it is escaped first, as normalize does)
+    assertThat(
+            QueryParser.quotedNames(
+                "INSERT INTO t (id, sample, note) VALUES (1, 'a', E'don\\'t use the final copy')"))
+        .isEqualTo(
+            "INSERT INTO t (id, \"sample\", note) VALUES (1, 'a', E'don''t use the final copy')");
+    // a table so named, before its column list
+    assertThat(QueryParser.quotedNames("INSERT INTO sample (id) VALUES (1)"))
+        .isEqualTo("INSERT INTO \"sample\" (id) VALUES (1)");
+    assertThat(QueryParser.quotedNames("INSERT INTO ns.settings (id) SELECT id FROM csv"))
+        .isEqualTo("INSERT INTO ns.\"settings\" (id) SELECT id FROM \"csv\"");
+    // a type name as a column wherever an expression starts
+    assertThat(
+            QueryParser.quotedNames(
+                "SELECT a || double, CASE int WHEN 1 THEN 2 END FROM t WHERE z BETWEEN int AND 3"
+                    + " AND a LIKE varchar AND a IS DISTINCT FROM uuid AND b IN (bigint)"))
+        .isEqualTo(
+            "SELECT a || \"double\", CASE \"int\" WHEN 1 THEN 2 END FROM t WHERE z BETWEEN"
+                + " \"int\" AND 3 AND a LIKE \"varchar\" AND a IS DISTINCT FROM \"uuid\" AND b IN"
+                + " (\"bigint\")");
     for (String unchanged :
         new String[] {
           "SELECT x::uuid, CAST(y AS int), int '5', double precision '1.5' FROM t",
           "SELECT 'sample', \"sample\", $$ sample $$, sample_rate FROM t -- sample",
           "SELECT xor(1, 2), final(x) FROM t",
+          // a word inside a name with non-ASCII letters is part of it
+          "SELECT prüfile, éfinal, sample_ü FROM t",
         }) {
       assertThat(QueryParser.quotedNames(unchanged)).as(unchanged).isEqualTo(unchanged);
     }
@@ -104,7 +132,10 @@ public class KeywordIdentifiersTest {
         boolean expected = !STILL_REFUSED.getOrDefault(w, Set.of()).contains(i);
         boolean parsed = true;
         try {
-          parse.invoke(parser, String.format(SHAPES[i], w));
+          // JSQLParser gives up on some statements without an error: that is refused too
+          parsed =
+              !(parse.invoke(parser, String.format(SHAPES[i], w))
+                  instanceof net.sf.jsqlparser.statement.UnsupportedStatement);
         } catch (InvocationTargetException e) {
           parsed = false;
         }
