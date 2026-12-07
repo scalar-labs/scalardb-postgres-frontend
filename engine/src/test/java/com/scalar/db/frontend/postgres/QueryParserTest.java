@@ -541,6 +541,39 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_GroupByOverJoin_ShouldKeepEveryColumnTheAggregateReads() throws Exception {
+    // the group rows drop the join columns nothing reads: HAVING, ORDER BY, a quoted name, a
+    // correlated subquery and a whole-row reference still find theirs
+    String a = "(VALUES (1, 10, 'p', 0), (2, 20, 'q', 0)) a(g, y, \"Z\", unused)";
+    assertThat(
+            parser
+                .parse(
+                    "SELECT a.g, sum(b.x) AS s FROM "
+                        + a
+                        + ", (VALUES (1, 5), (1, 6), (2, 7)) b(g, x) WHERE a.g = b.g"
+                        + " GROUP BY a.g HAVING max(a.y) > 5 ORDER BY max(a.\"Z\") DESC")
+                .execute(transaction))
+        .containsExactly(map("g", 2L, "s", 7L), map("g", 1L, "s", 11L));
+    assertThat(
+            parser
+                .parse(
+                    "SELECT a.g, (SELECT count(*) FROM (VALUES (1), (1), (2)) c(k) WHERE c.k = a.g)"
+                        + " AS n FROM "
+                        + a
+                        + " GROUP BY a.g ORDER BY a.g")
+                .execute(transaction))
+        .containsExactly(map("g", 1L, "n", 2L), map("g", 2L, "n", 1L));
+    assertThat(
+            parser
+                .parse(
+                    "SELECT count(a) AS n, min(a::text) AS r FROM "
+                        + a
+                        + ", (VALUES (3)) b(z) GROUP BY b.z")
+                .execute(transaction))
+        .containsExactly(map("n", 2L, "r", "(1,10,p,0)"));
+  }
+
+  @Test
   public void parse_SelectFromDerivedTable_ShouldEvaluateInMemory() throws Exception {
     Plan plan =
         parser.parse(
