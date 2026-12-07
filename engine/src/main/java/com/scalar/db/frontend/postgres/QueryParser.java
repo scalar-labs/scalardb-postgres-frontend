@@ -1317,7 +1317,8 @@ class QueryParser {
           // that parses as written changes: the casts in ANY, then names quoted (issue 33)
           String cast = castsInAny(sql);
           String named = quotedNames(cast);
-          if (cast.equals(sql) && named.equals(sql)) {
+          boolean renamed = !named.equals(escapeStringQuotes(cast));
+          if (cast.equals(sql) && !renamed) {
             throw again;
           }
           try {
@@ -1326,10 +1327,25 @@ class QueryParser {
                     parser(cast.equals(sql) ? named : cast).withAllowComplexParsing(true),
                     deadline);
           } catch (net.sf.jsqlparser.parser.ParseException castFailed) {
-            if (cast.equals(sql) || named.equals(cast)) {
+            if (cast.equals(sql) || !renamed) {
               throw castFailed;
             }
             statement = parseWithin(parser(named).withAllowComplexParsing(true), deadline);
+          }
+        }
+      }
+      if (statement instanceof net.sf.jsqlparser.statement.UnsupportedStatement) {
+        // JSQLParser gives up on some statements without an error (CREATE TABLE sample (...,
+        // settings TEXT)): names quoted may still parse; if not, the statement stays unsupported
+        String named = quotedNames(sql);
+        if (!named.equals(escapeStringQuotes(sql))) {
+          try {
+            Statement retried = parseWithin(parser(named).withAllowComplexParsing(true), deadline);
+            if (!(retried instanceof net.sf.jsqlparser.statement.UnsupportedStatement)) {
+              statement = retried;
+            }
+          } catch (net.sf.jsqlparser.parser.ParseException stillRefused) {
+            // as unsupported as before
           }
         }
       }
@@ -1484,32 +1500,50 @@ class QueryParser {
   // list is KeywordIdentifiersTest's sweep of JSQLParser 5.4 against PostgreSQL 16). Left out, as
   // PostgreSQL's own syntax uses them where a name could stand: between, current, exclude, exists,
   // set, unbounded and unknown; those still need quotes as names.
+  private static final String DIALECT_WORDS =
+      "(absent|connect_by_root|csv|distinctrow|errors|excludes|extend|fbv|file|final|force|ignore"
+          + "|import|includes|low_priority|minus|nocycle|output|pivot|preferring|prewhere|prior|qualify|returns|sample"
+          + "|script|semi|settings|sql_cache|sql_calc_found_rows|sql_no_cache|statement|unpivot|use"
+          + "|verify|xmlserialize|xor)";
+  // (?U): a word's edges are Unicode letters, so that prüfile is one name, not prü and file.
+  // Before ( the word is a function call, except where a table is named: INSERT INTO sample (id),
+  // CREATE TABLE IF NOT EXISTS sample (...), CREATE INDEX ON sample (id).
+  // There a few more words fail too (CREATE TABLE values (...)), which elsewhere are PostgreSQL's
+  // syntax (VALUES, GROUPING SETS, json_object('a' VALUE 1)); if is left alone, as in CREATE
+  // TABLE IF NOT EXISTS
   private static final Pattern DIALECT_KEYWORD =
       Pattern.compile(
-          "(?i)(?<![\\w\"$])(absent|connect_by_root|csv|distinctrow|errors|excludes|extend|fbv|file"
-              + "|final|force|import|includes|minus|nocycle|output|pivot|preferring|prewhere|prior"
-              + "|qualify|returns|sample|script|semi|settings|sql_cache|sql_calc_found_rows"
-              + "|sql_no_cache|statement|unpivot|use|verify|xmlserialize|xor)(?![\\w\"$])(?!\\s*\\()");
+          "(?iU)(?<=\\b(?:INTO|TABLE|EXISTS|UPDATE|FROM|JOIN|REFERENCES|ON)\\s{1,64}(?:[\\w\"$]{1,63}\\.)?)"
+              + DIALECT_WORDS.replace(")", "|grouping|top|value|values)")
+              + "(?![\\w\"$])|(?<![\\w\"$])"
+              + DIALECT_WORDS
+              + "(?![\\w\"$])(?!\\s*\\()");
   // Type names JSQLParser reads as the start of a type where a column is named: quoted only where
   // an expression starts, and not before a literal (int '5'; outsideLiterals ends the code before a
-  // literal with a NUL), so that a type (id int, ::uuid, CAST(x AS int)) stays one.
+  // literal with a NUL), so that a type (id int, ::uuid, CAST(x AS int)) stays one. A name right
+  // after a comment (SELECT /*x*/ int) is not seen, as the comment ends the code.
   private static final Pattern TYPE_AS_NAME =
       Pattern.compile(
-          "(?i)(?<=(?:\\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|HAVING|WHEN|THEN|ELSE|RETURNING)"
-              + "\\s{1,64}|[,(=<>+\\-*/%]\\s{0,64}))(bigint|blob|bool|bytea|decimal|double|enum|float"
+          "(?iU)(?<=(?:\\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|HAVING|CASE|WHEN|THEN|ELSE"
+              + "|RETURNING|BETWEEN|LIKE|ILIKE|IN|IS|FROM|LIMIT|OFFSET)\\s{1,64}"
+              + "|[,(=<>+\\-*/%|!~^&#@]\\s{0,64}))(bigint|blob|bool|bytea|decimal|double|enum|float"
               + "|float4|float8|hugeint|int|int1|int2|int4|int8|integer|long|map|numeric|nvarchar|real"
               + "|short|smallint|tinyint|ubigint|uhugeint|uinteger|usmallint|utinyint|uuid|varbinary"
               + "|varchar)(?![\\w\"$])(?!\\s*(?:\\(|\\[|'|\u0000|precision\\b))");
 
-  /** The statement with the names above quoted, as PostgreSQL reads them: lower case. */
+  /**
+   * The statement with the names above quoted, as PostgreSQL reads them: lower case. E'...' strings
+   * are escaped first, as {@link #normalize} does, so that their text is never taken for code.
+   */
   static String quotedNames(String sql) {
     return outsideLiterals(
-        sql,
+        escapeStringQuotes(sql),
         code -> {
           StringBuilder out = new StringBuilder(code.length());
           Matcher m = DIALECT_KEYWORD.matcher(code);
           while (m.find()) {
-            m.appendReplacement(out, "\"" + m.group(1).toLowerCase(Locale.ROOT) + "\"");
+            String word = m.group(1) != null ? m.group(1) : m.group(2);
+            m.appendReplacement(out, "\"" + word.toLowerCase(Locale.ROOT) + "\"");
           }
           m.appendTail(out);
           String keywords = out.toString();
