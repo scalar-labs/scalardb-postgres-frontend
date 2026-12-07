@@ -477,6 +477,26 @@ public class QueryProcessorTest {
         .containsExactly(Collections.singletonMap("scalardb.max_rows_per_write", "10000"));
   }
 
+  @Test
+  public void execute_NpgsqlPoolReset_ShouldSucceed() throws Exception {
+    // what Npgsql sends before reusing a pooled connection that has prepared statements (issue 32)
+    processor.execute("SET SESSION AUTHORIZATION DEFAULT");
+    processor.execute("RESET ALL");
+    processor.execute("CLOSE ALL");
+    assertThat(processor.lastCommandTag()).isEqualTo("CLOSE CURSOR ALL");
+    processor.execute("UNLISTEN *");
+    assertThat(processor.lastCommandTag()).isEqualTo("UNLISTEN");
+    assertThat(processor.execute("SELECT pg_advisory_unlock_all()"))
+        .containsExactly(Collections.singletonMap("pg_advisory_unlock_all", ""));
+    processor.execute("DISCARD SEQUENCES");
+    processor.execute("DISCARD TEMP");
+
+    // there are no cursors to close by name
+    assertThatThrownBy(() -> processor.execute("CLOSE c"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("cursor \"c\" does not exist");
+  }
+
   private static ResultImpl idRow(int id) {
     return new ResultImpl(Collections.singletonMap("id", IntColumn.of("id", id)), METADATA);
   }

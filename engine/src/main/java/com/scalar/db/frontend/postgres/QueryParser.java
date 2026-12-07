@@ -1867,6 +1867,8 @@ class QueryParser {
   private static final Pattern EXPLAIN =
       Pattern.compile("(?is)EXPLAIN\\s+((?:ANALYZE|\\(\\s*ANALYZE\\s*\\))\\s+)?(.+)");
   private static final Pattern VACUUM = Pattern.compile("(?is)VACUUM\\b.*");
+  private static final Pattern ADVISORY_UNLOCK_ALL =
+      Pattern.compile("(?is)SELECT\\s+(?:pg_catalog\\.)?pg_advisory_unlock_all\\s*\\(\\s*\\)");
   private volatile boolean coordinatorDropAllowed; // a Cluster superuser, or the operator's
 
   void setCoordinatorDropAllowed(boolean allowed) {
@@ -2009,6 +2011,17 @@ class QueryParser {
     }
     if (VACUUM.matcher(trimmed).matches()) {
       return Plan.ddl(() -> {}, "VACUUM"); // nothing to vacuum; tools run it after bulk loads
+    }
+    if (ADVISORY_UNLOCK_ALL.matcher(trimmed).matches()) {
+      // no advisory locks here, so none to release; Npgsql's pool reset sends it (issue 32).
+      // ponytail: this statement only, not the function in any expression; make it a builtin
+      // (builtins.py) when a client calls it otherwise
+      String name = "pg_advisory_unlock_all";
+      return Plan.constant(
+              Collections.singletonList(name),
+              Collections.singletonList(Collections.<String, Object>singletonMap(name, "")),
+              "SELECT")
+          .withOids(new int[] {2278}); // void
     }
     if (FRONTEND_TABLES.matcher(trimmed).matches()) {
       // creates only what is missing, so IF NOT EXISTS changes nothing; where the rows need a
