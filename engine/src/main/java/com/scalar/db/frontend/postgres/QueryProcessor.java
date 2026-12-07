@@ -111,6 +111,7 @@ public class QueryProcessor {
     final Map<String, String> settings;
     final boolean readOnly;
     final boolean deferrable;
+    Map<String, net.sf.jsqlparser.statement.select.WithItem<?>> views = Collections.emptyMap();
 
     Savepoint(
         String name,
@@ -257,6 +258,8 @@ public class QueryProcessor {
   private final Map<String, String> localSaved = new LinkedHashMap<>();
   // the session settings at BEGIN, which ROLLBACK restores
   private Map<String, String> settingsAtBegin = new LinkedHashMap<>();
+  // the session's views when the transaction began: ROLLBACK undoes CREATE and DROP VIEW
+  @Nullable private Map<String, net.sf.jsqlparser.statement.select.WithItem<?>> viewsAtBegin;
   private String zoneName = "";
   private ZoneId zone = ZoneOffset.UTC;
   private static final Pattern RESET_NAME =
@@ -868,6 +871,7 @@ public class QueryProcessor {
         transactionCharacteristics(BEGIN_WORD.matcher(sql).replaceFirst(""));
         pending = true;
         settingsAtBegin = new LinkedHashMap<>(settings);
+        viewsAtBegin = parser.views();
         transactionStart = Evaluator.clock();
         lastCommandTag = word.equals("START") ? "START TRANSACTION" : "BEGIN";
         return new Rows(null, Plan.Cursor.EMPTY);
@@ -929,6 +933,10 @@ public class QueryProcessor {
           searchPathChanged("search_path");
           pendingReadOnly = target.readOnly;
           deferrable = target.deferrable;
+          if (target.views != parser.views()) { // CREATE and DROP VIEW since the savepoint
+            parser.setViews(target.views);
+            planCache.clear();
+          }
           aborted = false;
           lastCommandTag = "ROLLBACK";
           return new Rows(null, Plan.Cursor.EMPTY);
@@ -943,9 +951,11 @@ public class QueryProcessor {
           throw new PgException.State("25P01", "SAVEPOINT can only be used in transaction blocks");
         }
         Matcher sp = SAVEPOINT_NAME.matcher(QueryParser.trimStatement(sql));
-        savepoints.push(
+        Savepoint created =
             new Savepoint(
-                sp.matches() ? sp.group(1) : "", writes, settings, pendingReadOnly, deferrable));
+                sp.matches() ? sp.group(1) : "", writes, settings, pendingReadOnly, deferrable);
+        created.views = parser.views();
+        savepoints.push(created);
         lastCommandTag = "SAVEPOINT";
         return new Rows(null, Plan.Cursor.EMPTY);
       case "RELEASE":
@@ -1057,6 +1067,7 @@ public class QueryProcessor {
     pending = true;
     pendingReadOnly = readOnly;
     settingsAtBegin = new LinkedHashMap<>(settings);
+    viewsAtBegin = parser.views();
     transactionStart = Evaluator.clock();
     if (isolation != null) {
       settings.put("transaction_isolation", isolation);
@@ -1212,7 +1223,12 @@ public class QueryProcessor {
       localSaved.clear();
       settings.clear();
       settings.putAll(settingsAtBegin);
+      if (viewsAtBegin != null && viewsAtBegin != parser.views()) {
+        parser.setViews(viewsAtBegin);
+        planCache.clear();
+      }
     }
+    viewsAtBegin = null;
     for (Map.Entry<String, String> saved : localSaved.entrySet()) {
       if (saved.getValue() == null) {
         settings.remove(saved.getKey()); // SET LOCAL ends with the transaction
@@ -1273,9 +1289,11 @@ public class QueryProcessor {
         // ScalarDB DDL is not transactional: inside BEGIN it takes effect at once and a later
         // ROLLBACK does not undo it. Migration tools wrap DDL in a transaction, so it is allowed.
         plan.getDdl().run();
-        parser.invalidateMetadata();
-        planCache.clear();
         lastCommandTag = plan.commandTag(0);
+        if (!lastCommandTag.endsWith(" VIEW")) { // a view is this session's alone
+          parser.invalidateMetadata();
+        }
+        planCache.clear();
         settleMetadata(lastCommandTag);
         Rows rows =
             plan.getOutputColumns().isEmpty()

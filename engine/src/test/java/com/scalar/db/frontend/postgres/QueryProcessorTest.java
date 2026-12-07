@@ -85,6 +85,95 @@ public class QueryProcessorTest {
   }
 
   @Test
+  public void views_ShouldLastForTheSessionAndRollBackWithTheTransaction() throws Exception {
+    processor.execute("CREATE VIEW v (n, m) AS SELECT x, x * 2 FROM (VALUES (1), (2)) AS s(x)");
+    assertThat(processor.execute("SELECT n, m FROM v WHERE n = 2"))
+        .containsExactly(Map.of("n", 2L, "m", 4L));
+    processor.execute("CREATE VIEW w AS SELECT sum(m) AS total FROM v");
+    assertThat(processor.execute("SELECT total FROM w"))
+        .containsExactly(Collections.singletonMap("total", 6L));
+    assertThat(
+            processor.execute("WITH v AS (SELECT 9 AS n) SELECT n FROM v")) // a WITH query hides it
+        .containsExactly(Collections.singletonMap("n", 9L));
+    assertThatThrownBy(() -> processor.execute("DROP VIEW v"))
+        .hasMessageContaining("other objects depend on it");
+    // Q15's shape: the view's GROUP BY k is its own output column, not the reading query's k
+    processor.execute(
+        "CREATE VIEW g (k, c) AS SELECT x % 2 AS k, count(*) AS c"
+            + " FROM (VALUES (1), (2), (3)) AS s(x) GROUP BY k");
+    assertThat(processor.execute("SELECT k, c FROM g WHERE c = (SELECT max(c) FROM g)"))
+        .containsExactly(Map.of("k", 1L, "c", 2L));
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW v AS SELECT 1"))
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW t AS SELECT 1")) // a table's name
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE OR REPLACE VIEW v AS SELECT * FROM w"))
+        .hasMessageContaining("infinite recursion");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW bad AS SELECT nope FROM v"))
+        .hasMessageContaining("nope");
+
+    // BenchBase's CH Q15: CREATE, SELECT and DROP VIEW in one transaction; ROLLBACK undoes CREATE
+    processor.execute("BEGIN");
+    processor.execute("CREATE VIEW r AS SELECT 1 AS one");
+    assertThat(processor.execute("SELECT one FROM r"))
+        .containsExactly(Collections.singletonMap("one", 1L));
+    processor.execute("ROLLBACK");
+    assertThatThrownBy(() -> processor.execute("SELECT one FROM r")).hasMessageContaining("r");
+    processor.execute("BEGIN");
+    processor.execute("DROP VIEW w");
+    processor.execute("COMMIT");
+    processor.execute("DROP VIEW v");
+    processor.execute("DROP VIEW IF EXISTS v");
+    assertThatThrownBy(() -> processor.execute("DROP VIEW v"))
+        .hasMessageContaining("does not exist");
+    verify(transaction, never()).put(any(com.scalar.db.api.Put.class)); // nothing stored
+  }
+
+  @Test
+  public void views_EdgeCases_ShouldMatchPostgres() throws Exception {
+    // DROP VIEW a, b drops b even when b reads a
+    processor.execute("CREATE VIEW a AS SELECT 1 AS x");
+    processor.execute("CREATE VIEW b AS SELECT x FROM a");
+    processor.execute("DROP VIEW a, b");
+    // a WITH query that reads a volatile view is computed once in PostgreSQL: refused if read twice
+    processor.execute("CREATE VIEW rv AS SELECT random() AS x");
+    assertThatThrownBy(
+            () ->
+                processor.execute(
+                    "WITH c AS (SELECT x FROM rv) SELECT a.x = b.x AS same FROM c a, c b"))
+        .hasMessageContaining("volatile");
+    // a parameter has no value once the CREATE is over
+    assertThatThrownBy(() -> processor.open("CREATE VIEW pv AS SELECT $1::int AS x", List.of(5L)))
+        .hasMessageContaining("there is no parameter $1");
+    // ROLLBACK TO SAVEPOINT undoes CREATE VIEW
+    processor.execute("BEGIN");
+    processor.execute("SAVEPOINT s");
+    processor.execute("CREATE VIEW sv AS SELECT 1 AS x");
+    processor.execute("ROLLBACK TO SAVEPOINT s");
+    assertThatThrownBy(() -> processor.execute("SELECT x FROM sv")).hasMessageContaining("sv");
+    processor.execute("COMMIT");
+    // a WITH query named like a view, inside a view, is no dependency on it
+    processor.execute("CREATE VIEW v AS SELECT 1 AS x");
+    processor.execute("CREATE VIEW w AS WITH v AS (SELECT 2 AS x) SELECT x FROM v");
+    processor.execute("CREATE OR REPLACE VIEW v AS SELECT x FROM w");
+    assertThat(processor.execute("SELECT x FROM v"))
+        .containsExactly(Collections.singletonMap("x", 2L));
+    // names taken: a view's by a table, a catalog relation's by a view
+    assertThatThrownBy(() -> processor.execute("CREATE TABLE v (id INT PRIMARY KEY)"))
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW pg_class AS SELECT 1 AS x"))
+        .hasMessageContaining("already exists");
+    // OR REPLACE may only add columns at the end
+    processor.execute("CREATE VIEW c1 AS SELECT 1 AS x, 2 AS y");
+    assertThatThrownBy(() -> processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS x"))
+        .hasMessageContaining("cannot drop columns from view");
+    assertThatThrownBy(
+            () -> processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS z, 2 AS y"))
+        .hasMessageContaining("cannot change name of view column \"x\" to \"z\"");
+    processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS x, 2 AS y, 3 AS z");
+  }
+
+  @Test
   public void autoCommitWrite_CommitFailed_ShouldRollBackOnlyWhenTheOutcomeIsKnown()
       throws Exception {
     // a write that reads first runs in a transaction of its own (a key alone is a one-shot mutate)
