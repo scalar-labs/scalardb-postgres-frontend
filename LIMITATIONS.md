@@ -204,6 +204,11 @@ at the end of this section.
   control character (`42602`): PostgreSQL allows them in quoted identifiers, but ScalarDB's JDBC
   storage writes names into SQL without escaping them. A table or schema name may not contain a dot
   either (`42602`): ScalarDB, and the frontend's metadata table, key tables by `namespace.table`.
+- **Seven words PostgreSQL takes as names must be quoted.** `between`, `current`, `exclude`, `exists`,
+  `set`, `unbounded` and `unknown` are refused (`42601`) as unquoted column, table or alias names in
+  most places, since PostgreSQL's own syntax uses them where a name could stand; write `"current"`.
+  Other words the frontend's SQL parser reserves for other dialects, such as `sample`, `csv`, `uuid`,
+  `int` or `blob`, are read as names as PostgreSQL reads them.
 - **Keys, and the MySQL backend.** ScalarDB refuses an empty string as a partition key value
   (`22023`). On MySQL, ScalarDB creates key and indexed `TEXT` columns as `varchar(128)`
   (`scalar.db.jdbc.mysql.variable_key_column_size`), so a longer value fails at commit (`22001`),
