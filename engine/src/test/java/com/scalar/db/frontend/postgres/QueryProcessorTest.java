@@ -421,7 +421,7 @@ public class QueryProcessorTest {
 
     // what PostgreSQL's grammar refuses is refused here too
     for (String bad :
-        new String[] {"CLOSE", "CLOSE a b", "UNLISTEN", "UNLISTEN 1 2 3"}) {
+        new String[] {"CLOSE", "CLOSE a b", "UNLISTEN", "UNLISTEN 1 2 3", "DISCARD x"}) {
       assertThatThrownBy(() -> processor.execute(bad))
           .as(bad)
           .isInstanceOf(IllegalArgumentException.class)
@@ -429,6 +429,22 @@ public class QueryProcessorTest {
     }
     processor.execute("UNLISTEN channel");
     processor.execute("UNLISTEN \"Channel\"");
+  }
+
+  @Test
+  public void execute_DiscardOtherThanAll_ShouldKeepSettings() throws Exception {
+    processor.execute("SET application_name = 'kept'");
+    for (String what : new String[] {"PLANS", "SEQUENCES", "TEMP", "TEMPORARY"}) {
+      processor.execute("DISCARD " + what);
+      assertThat(processor.lastCommandTag())
+          .isEqualTo("DISCARD " + (what.equals("TEMPORARY") ? "TEMP" : what));
+      assertThat(processor.execute("SHOW application_name"))
+          .containsExactly(Collections.singletonMap("application_name", "kept"));
+    }
+    processor.execute("discard all");
+    assertThat(processor.lastCommandTag()).isEqualTo("DISCARD ALL");
+    assertThat(processor.execute("SHOW application_name"))
+        .containsExactly(Collections.singletonMap("application_name", ""));
   }
 
   private static ResultImpl idRow(int id) {

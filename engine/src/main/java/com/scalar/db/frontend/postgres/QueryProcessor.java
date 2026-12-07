@@ -206,6 +206,8 @@ public class QueryProcessor {
   private static final Pattern CLOSE = Pattern.compile("(?is)CLOSE\\s+(ALL|" + IDENTIFIER + ")");
   private static final Pattern UNLISTEN =
       Pattern.compile("(?is)UNLISTEN\\s+(?:\\*|" + IDENTIFIER + ")");
+  private static final Pattern DISCARD =
+      Pattern.compile("(?is)DISCARD\\s+(ALL|PLANS|SEQUENCES|TEMP|TEMPORARY)");
 
   @Nullable private Authenticator.Identity identity; // the authenticated user, if any
 
@@ -520,11 +522,21 @@ public class QueryProcessor {
           searchPathChanged(key);
         }
       }
-    } else if (firstWord(sql).equals("DISCARD")) {
-      settings.clear();
+    } else if (firstWord(sql).equals("DISCARD") && discarded(sql).equals("ALL")) {
+      settings.clear(); // DISCARD PLANS, SEQUENCES and TEMP leave the settings alone
     }
     searchPathChanged("search_path");
     return null;
+  }
+
+  /** What a DISCARD discards, as its command tag names it: ALL, PLANS, SEQUENCES or TEMP. */
+  private static String discarded(String sql) {
+    Matcher discard = DISCARD.matcher(QueryParser.trimStatement(sql));
+    if (!discard.matches()) {
+      throw new IllegalArgumentException("Invalid SQL: " + QueryParser.quoted(sql));
+    }
+    String what = discard.group(1).toUpperCase(Locale.ROOT);
+    return what.equals("TEMPORARY") ? "TEMP" : what;
   }
 
   private void searchPathChanged(@Nullable String key) {
@@ -1024,7 +1036,8 @@ public class QueryProcessor {
       case "DISCARD":
         // Session settings are recorded for SHOW; only the write cap changes behavior
         String warning = setting(sql);
-        lastCommandTag = firstWord(sql).equals("DISCARD") ? "DISCARD ALL" : firstWord(sql);
+        lastCommandTag =
+            firstWord(sql).equals("DISCARD") ? "DISCARD " + discarded(sql) : firstWord(sql);
         return warning == null ? new Rows(null, Plan.Cursor.EMPTY) : warning(warning);
       case "SHOW":
         {
