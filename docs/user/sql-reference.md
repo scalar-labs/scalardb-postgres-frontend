@@ -27,7 +27,7 @@ setting `search_path`, such as `SET search_path = public, inventory`.
 | Transactions | `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SET TRANSACTION`, read-only transactions |
 | Users and privileges | `CREATE USER`, `CREATE ROLE`, `ALTER USER`, `ALTER ROLE`, `DROP USER`, `DROP ROLE`, `GRANT`, `REVOKE`, with ScalarDB Cluster authentication enabled. For details, see [Security](security.md). |
 | Session | `SET`, `SET LOCAL`, `SHOW`, `RESET`, `DISCARD`, `DEALLOCATE` |
-| Other | `EXPLAIN`, `EXPLAIN ANALYZE`; `VACUUM` and `ANALYZE` are accepted and do nothing |
+| Other | `EXPLAIN`, `EXPLAIN ANALYZE`; `VACUUM`, `ANALYZE`, `CLOSE ALL`, `UNLISTEN` and `SELECT pg_advisory_unlock_all()` are accepted and do nothing, so that clients such as Npgsql can reset a pooled connection |
 
 The following are not supported and fail with an error: `COPY`, views, sequences, cursors (`DECLARE`,
 `FETCH`), `MERGE`, functions and procedures (`CREATE FUNCTION`), triggers, `COMMENT ON`, `LISTEN` and

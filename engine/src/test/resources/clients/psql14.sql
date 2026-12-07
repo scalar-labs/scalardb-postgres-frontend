@@ -1672,7 +1672,7 @@ ORDER BY 1, 2;
 -----
 -- [dTS]
 -- postgres16: 107 bbc1a3f89193
--- expect: 40  # only the types the frontend implements
+-- expect: 41  # only the types the frontend implements
 SELECT n.nspname as "Schema",
   pg_catalog.format_type(t.oid, NULL) AS "Name",
   pg_catalog.obj_description(t.oid, 'pg_type') as "Description"

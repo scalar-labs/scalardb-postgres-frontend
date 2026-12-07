@@ -149,12 +149,12 @@ SELECT a.attname,a.atttypid FROM pg_catalog.pg_attribute a  WHERE a.attrelid = '
 -----
 -- [pgjdbc]
 -- postgres16: 406 c15e7beb11d6
--- expect: 81  # only the types the frontend implements, and the tables' array types
+-- expect: 82  # only the types the frontend implements, and the tables' array types
 SELECT t.typname,t.oid FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON (t.typnamespace = n.oid)  WHERE n.nspname  != 'pg_toast' AND  (t.typrelid = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid))
 -----
 -- [pgjdbc]
 -- postgres16: 617 ade0dee87ff3
--- expect: 83  # only the types the frontend implements, and the tables' row and array types
+-- expect: 84  # only the types the frontend implements, and the tables' row and array types
 SELECT typinput='pg_catalog.array_in'::regproc as is_array, typtype, typname, pg_type.oid   FROM pg_catalog.pg_type   LEFT JOIN (select ns.oid as nspoid, ns.nspname, r.r           from pg_namespace as ns           join ( select s.r, (current_schemas(false))[s.r] as nspname                    from generate_series(1, array_upper(current_schemas(false), 1)) as s(r) ) as r          using ( nspname )        ) as sp     ON sp.nspoid = typnamespace  ORDER BY sp.r, pg_type.oid DESC
 -----
 -- [pgjdbc]

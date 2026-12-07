@@ -1,0 +1,3 @@
+kind: bugfix
+body: '`DISCARD PLANS`, `DISCARD SEQUENCES` and `DISCARD TEMP` no longer reset the session''s settings. They behaved as `DISCARD ALL`: they cleared every `SET` value, such as `search_path` and `TimeZone`, and reported the command tag `DISCARD ALL`, so a later query could resolve to a different schema. They now leave the settings alone and report their own tags, and `DISCARD` of anything else fails with a syntax error, as in PostgreSQL.'
+time: 2026-12-07T17:00:00.000000+09:00
