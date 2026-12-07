@@ -822,6 +822,14 @@ public class PostgresServerTest {
       }
       assertSqlState(statement, "SET ROLE bob", "0A000");
       assertSqlState(statement, "SET SESSION AUTHORIZATION bob", "0A000");
+      // back to the user who logged in, which the session already is: Npgsql's pool reset
+      statement.execute("SET SESSION AUTHORIZATION DEFAULT");
+      statement.execute("RESET SESSION AUTHORIZATION");
+      try (ResultSet rs = statement.executeQuery("SELECT pg_advisory_unlock_all()")) {
+        assertThat(rs.getMetaData().getColumnTypeName(1)).isEqualTo("void");
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getString(1)).isEmpty();
+      }
     }
     assertThat(lastIdentity.threads).allMatch(thread -> thread.startsWith("postgres-frontend-"));
     for (int i = 0; i < 100 && !lastIdentity.closed; i++) {
@@ -1906,6 +1914,22 @@ public class PostgresServerTest {
     }
     verify(manager).begin(); // both inserts in one transaction, committed once
     verify(transaction).commit();
+  }
+
+  @Test
+  public void simpleQuery_NpgsqlPoolReset_ShouldSucceed() throws Exception {
+    // one Query message, as Npgsql 10 sends it before reusing a pooled connection that has
+    // prepared statements (issue 32)
+    try (Connection connection = connect("?preferQueryMode=simple");
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "SET SESSION AUTHORIZATION DEFAULT;RESET ALL;CLOSE ALL;UNLISTEN *;"
+              + "SELECT pg_advisory_unlock_all();DISCARD SEQUENCES;DISCARD TEMP");
+      try (ResultSet rs = statement.executeQuery("SELECT 2")) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getInt(1)).isEqualTo(2);
+      }
+    }
   }
 
   @Test
