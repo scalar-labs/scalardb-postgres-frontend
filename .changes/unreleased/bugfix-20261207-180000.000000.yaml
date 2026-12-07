@@ -1,0 +1,3 @@
+kind: bugfix
+body: 'JDBC metadata calls work with pgjdbc 42.7.15. That version writes the `LIKE` in its `DatabaseMetaData` queries (`getTables`, `getColumns`, `getFunctions`, and so on) as `OPERATOR(pg_catalog.~~)`, which the frontend misread, so the calls failed with "Operator requires integer operands" and tools such as DBeaver could not list tables or columns.'
+time: 2026-12-07T18:00:00.000000+09:00
