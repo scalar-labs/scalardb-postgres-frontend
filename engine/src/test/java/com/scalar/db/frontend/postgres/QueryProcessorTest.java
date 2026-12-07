@@ -130,6 +130,50 @@ public class QueryProcessorTest {
   }
 
   @Test
+  public void views_EdgeCases_ShouldMatchPostgres() throws Exception {
+    // DROP VIEW a, b drops b even when b reads a
+    processor.execute("CREATE VIEW a AS SELECT 1 AS x");
+    processor.execute("CREATE VIEW b AS SELECT x FROM a");
+    processor.execute("DROP VIEW a, b");
+    // a WITH query that reads a volatile view is computed once in PostgreSQL: refused if read twice
+    processor.execute("CREATE VIEW rv AS SELECT random() AS x");
+    assertThatThrownBy(
+            () ->
+                processor.execute(
+                    "WITH c AS (SELECT x FROM rv) SELECT a.x = b.x AS same FROM c a, c b"))
+        .hasMessageContaining("volatile");
+    // a parameter has no value once the CREATE is over
+    assertThatThrownBy(() -> processor.open("CREATE VIEW pv AS SELECT $1::int AS x", List.of(5L)))
+        .hasMessageContaining("there is no parameter $1");
+    // ROLLBACK TO SAVEPOINT undoes CREATE VIEW
+    processor.execute("BEGIN");
+    processor.execute("SAVEPOINT s");
+    processor.execute("CREATE VIEW sv AS SELECT 1 AS x");
+    processor.execute("ROLLBACK TO SAVEPOINT s");
+    assertThatThrownBy(() -> processor.execute("SELECT x FROM sv")).hasMessageContaining("sv");
+    processor.execute("COMMIT");
+    // a WITH query named like a view, inside a view, is no dependency on it
+    processor.execute("CREATE VIEW v AS SELECT 1 AS x");
+    processor.execute("CREATE VIEW w AS WITH v AS (SELECT 2 AS x) SELECT x FROM v");
+    processor.execute("CREATE OR REPLACE VIEW v AS SELECT x FROM w");
+    assertThat(processor.execute("SELECT x FROM v"))
+        .containsExactly(Collections.singletonMap("x", 2L));
+    // names taken: a view's by a table, a catalog relation's by a view
+    assertThatThrownBy(() -> processor.execute("CREATE TABLE v (id INT PRIMARY KEY)"))
+        .hasMessageContaining("already exists");
+    assertThatThrownBy(() -> processor.execute("CREATE VIEW pg_class AS SELECT 1 AS x"))
+        .hasMessageContaining("already exists");
+    // OR REPLACE may only add columns at the end
+    processor.execute("CREATE VIEW c1 AS SELECT 1 AS x, 2 AS y");
+    assertThatThrownBy(() -> processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS x"))
+        .hasMessageContaining("cannot drop columns from view");
+    assertThatThrownBy(
+            () -> processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS z, 2 AS y"))
+        .hasMessageContaining("cannot change name of view column \"x\" to \"z\"");
+    processor.execute("CREATE OR REPLACE VIEW c1 AS SELECT 1 AS x, 2 AS y, 3 AS z");
+  }
+
+  @Test
   public void autoCommitWrite_CommitFailed_ShouldRollBackOnlyWhenTheOutcomeIsKnown()
       throws Exception {
     // a write that reads first runs in a transaction of its own (a key alone is a one-shot mutate)

@@ -111,6 +111,7 @@ public class QueryProcessor {
     final Map<String, String> settings;
     final boolean readOnly;
     final boolean deferrable;
+    Map<String, net.sf.jsqlparser.statement.select.WithItem<?>> views = Collections.emptyMap();
 
     Savepoint(
         String name,
@@ -258,7 +259,6 @@ public class QueryProcessor {
   // the session settings at BEGIN, which ROLLBACK restores
   private Map<String, String> settingsAtBegin = new LinkedHashMap<>();
   // the session's views when the transaction began: ROLLBACK undoes CREATE and DROP VIEW
-  // ponytail: ROLLBACK TO SAVEPOINT does not; a snapshot per savepoint if anyone needs it
   @Nullable private Map<String, net.sf.jsqlparser.statement.select.WithItem<?>> viewsAtBegin;
   private String zoneName = "";
   private ZoneId zone = ZoneOffset.UTC;
@@ -933,6 +933,10 @@ public class QueryProcessor {
           searchPathChanged("search_path");
           pendingReadOnly = target.readOnly;
           deferrable = target.deferrable;
+          if (target.views != parser.views()) { // CREATE and DROP VIEW since the savepoint
+            parser.setViews(target.views);
+            planCache.clear();
+          }
           aborted = false;
           lastCommandTag = "ROLLBACK";
           return new Rows(null, Plan.Cursor.EMPTY);
@@ -947,9 +951,11 @@ public class QueryProcessor {
           throw new PgException.State("25P01", "SAVEPOINT can only be used in transaction blocks");
         }
         Matcher sp = SAVEPOINT_NAME.matcher(QueryParser.trimStatement(sql));
-        savepoints.push(
+        Savepoint created =
             new Savepoint(
-                sp.matches() ? sp.group(1) : "", writes, settings, pendingReadOnly, deferrable));
+                sp.matches() ? sp.group(1) : "", writes, settings, pendingReadOnly, deferrable);
+        created.views = parser.views();
+        savepoints.push(created);
         lastCommandTag = "SAVEPOINT";
         return new Rows(null, Plan.Cursor.EMPTY);
       case "RELEASE":

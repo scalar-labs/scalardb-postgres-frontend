@@ -2436,6 +2436,9 @@ class QueryParser {
     }
     String namespace = namespaceOf(create.getTable());
     String name = checkedName(unquote(create.getTable().getName()), false);
+    if (create.getTable().getSchemaName() == null && views.containsKey(name)) {
+      throw new PgException.Argument("42P07", "relation \"" + name + "\" already exists");
+    }
     if (create.getColumnDefinitions() == null) {
       throw new PgException.Argument(
           "0A000",
@@ -2780,7 +2783,14 @@ class QueryParser {
         || view.getSchemaName() != null) {
       throw new PgException.Argument("0A000", "Unsupported CREATE VIEW: " + create);
     }
+    if (parameterCount(create.getSelect().toString()) > 0) {
+      throw new PgException.Argument("42P02", "there is no parameter $1");
+    }
     String name = unquote(view.getName());
+    if (Catalog.columns(null, name) != null) {
+      // pg_catalog comes first in the search path: such a view could never be read
+      throw new PgException.Argument("42P07", "relation \"" + name + "\" already exists");
+    }
     boolean exists = views.containsKey(name);
     if (!exists) {
       try {
@@ -2808,12 +2818,31 @@ class QueryParser {
       throw new PgException.Argument(
           "42P17", "infinite recursion detected in rules for relation \"" + name + "\"");
     }
+    Select star = (Select) parseStatement("SELECT * FROM " + view);
+    List<String> old = views.containsKey(name) ? select(star, null).outputNames : null;
     Map<String, WithItem<?>> before = views;
     views = after;
     try {
       viewCtes = viewCtes();
       ctes = viewCtes;
-      select((Select) parseStatement("SELECT * FROM " + view), null); // checks names and columns
+      List<String> columns = select(star, null).outputNames; // checks names and columns
+      if (old != null) {
+        // as PostgreSQL: OR REPLACE may only add columns at the end
+        if (columns.size() < old.size()) {
+          throw new PgException.Argument("42P16", "cannot drop columns from view");
+        }
+        for (int i = 0; i < old.size(); i++) {
+          if (!old.get(i).equals(columns.get(i))) {
+            throw new PgException.Argument(
+                "42P16",
+                "cannot change name of view column \""
+                    + old.get(i)
+                    + "\" to \""
+                    + columns.get(i)
+                    + "\"");
+          }
+        }
+      }
     } finally {
       views = before;
       viewCtes = viewCtes();
@@ -2825,33 +2854,53 @@ class QueryParser {
 
   /** The views {@code name}'s query reads, directly or through other views. */
   private static Set<String> reachable(String name, Map<String, WithItem<?>> views) {
+    WithItem<?> item = views.get(name);
+    return item == null ? Collections.emptySet() : viewsRead(item.getSelect(), views);
+  }
+
+  /** The views {@code select} reads, directly or through other views. */
+  private static Set<String> viewsRead(Select select, Map<String, WithItem<?>> views) {
     Set<String> out = new HashSet<>();
-    List<String> todo = new ArrayList<>(Collections.singletonList(name));
+    List<Select> todo = new ArrayList<>(Collections.singletonList(select));
     while (!todo.isEmpty()) {
-      WithItem<?> item = views.get(todo.remove(todo.size() - 1));
-      if (item == null) {
-        continue;
-      }
-      for (String read : tableNames(item.getSelect())) {
-        if (views.containsKey(read) && out.add(read)) {
-          todo.add(read);
+      for (String read : tableNames(todo.remove(todo.size() - 1))) {
+        WithItem<?> view = views.get(read);
+        if (view != null && out.add(read)) {
+          todo.add(view.getSelect());
         }
       }
     }
     return out;
   }
 
-  /** Every table name {@code select} mentions, subqueries and WITH queries included. */
+  /**
+   * The unqualified table names {@code select} reads, subqueries included; a WITH query's name is
+   * not one. ponytail: the finder drops a name a WITH query defines anywhere in {@code select},
+   * also where it reads the view of that name outside the WITH's scope: such a dependency is missed
+   */
   private static Set<String> tableNames(Select select) {
     Set<String> out = new HashSet<>();
-    new net.sf.jsqlparser.util.TablesNamesFinder<Void>() {
-      @Override
-      public <S> Void visit(Table table, S context) {
-        out.add(unquote(table.getName()));
-        return super.visit(table, context);
+    for (String t :
+        new net.sf.jsqlparser.util.TablesNamesFinder<Void>().getTables((Statement) select)) {
+      if (t.startsWith("\"") || !t.contains(".")) {
+        out.add(unquote(t));
       }
-    }.getTables((Statement) select);
+    }
     return out;
+  }
+
+  /** Whether {@code select}, or a view it reads, calls a volatile function. */
+  private boolean volatileQuery(Select select) {
+    if (callsVolatile(select)) {
+      return true;
+    }
+    for (Map.Entry<String, WithItem<?>> v : views.entrySet()) {
+      if (callsVolatile(v.getValue().getSelect())
+          && viewsRead(select, views).contains(v.getKey())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** DROP VIEW: the session's views (see {@link #views}). */
@@ -2861,6 +2910,7 @@ class QueryParser {
             && String.join(" ", drop.getParameters()).toUpperCase(Locale.ROOT).contains("CASCADE");
     Map<String, WithItem<?>> after = new LinkedHashMap<>(views);
     List<String> notices = new ArrayList<>();
+    Set<String> named = new LinkedHashSet<>();
     for (Table t :
         drop.getNames() != null ? drop.getNames() : Collections.singletonList(drop.getName())) {
       String name = unquote(t.getName());
@@ -2871,15 +2921,18 @@ class QueryParser {
         }
         throw new PgException.Argument("42P01", "view \"" + name + "\" does not exist");
       }
-      after.remove(name);
-      for (String other : new ArrayList<>(after.keySet())) {
-        if (reachable(other, views).contains(name)) {
-          if (!cascade) {
-            throw new PgException.Argument(
-                "2BP01", "cannot drop view " + name + " because other objects depend on it");
-          }
-          after.remove(other);
+      named.add(name);
+    }
+    after.keySet().removeAll(named); // DROP VIEW a, b drops b even when it reads a
+    for (String other : new ArrayList<>(after.keySet())) {
+      Set<String> read = reachable(other, views);
+      if (!Collections.disjoint(read, named)) {
+        if (!cascade) {
+          String name = named.stream().filter(read::contains).findFirst().get();
+          throw new PgException.Argument(
+              "2BP01", "cannot drop view " + name + " because other objects depend on it");
         }
+        after.remove(other);
       }
     }
     Map<String, WithItem<?>> dropped = Collections.unmodifiableMap(after);
@@ -3801,6 +3854,9 @@ class QueryParser {
 
   /** The views as WITH queries, each seeing every view (CREATE VIEW refuses cycles). */
   private Map<String, Cte> viewCtes() {
+    if (views.isEmpty()) {
+      return Collections.emptyMap();
+    }
     Map<String, Cte> scope = new HashMap<>();
     views.forEach(
         (name, item) -> {
@@ -5139,7 +5195,7 @@ class QueryParser {
           } else if (body != null) {
             derived = recursive(cte, name, body, outer);
           } else {
-            if (++cte.uses > 1 && !cte.view && callsVolatile(cte.item.getSelect())) {
+            if (++cte.uses > 1 && !cte.view && volatileQuery(cte.item.getSelect())) {
               // each reference runs the query here, so random() would differ between them
               throw new PgException.Argument(
                   "0A000",
