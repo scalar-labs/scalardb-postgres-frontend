@@ -1310,11 +1310,24 @@ class QueryParser {
         try {
           statement = parseWithin(parser(sql).withAllowComplexParsing(true), deadline);
         } catch (net.sf.jsqlparser.parser.ParseException again) {
+          // the last resorts, each tried only on what the grammar refused, so that no statement
+          // that parses as written changes: the casts in ANY, then names quoted (issue 33)
           String cast = castsInAny(sql);
-          if (cast.equals(sql)) {
+          String named = quotedNames(cast);
+          if (cast.equals(sql) && named.equals(sql)) {
             throw again;
           }
-          statement = parseWithin(parser(cast).withAllowComplexParsing(true), deadline);
+          try {
+            statement =
+                parseWithin(
+                    parser(cast.equals(sql) ? named : cast).withAllowComplexParsing(true),
+                    deadline);
+          } catch (net.sf.jsqlparser.parser.ParseException castFailed) {
+            if (cast.equals(sql) || named.equals(cast)) {
+              throw castFailed;
+            }
+            statement = parseWithin(parser(named).withAllowComplexParsing(true), deadline);
+          }
         }
       }
     } catch (net.sf.jsqlparser.parser.ParseException
@@ -1462,6 +1475,49 @@ class QueryParser {
 
   private static PgException.Argument tooComplex() {
     return new PgException.Argument("54001", "statement is too complex to parse");
+  }
+
+  // Words PostgreSQL takes as names that JSQLParser reserves, from other dialects (issue 33; the
+  // list is KeywordIdentifiersTest's sweep of JSQLParser 5.4 against PostgreSQL 16). Left out, as
+  // PostgreSQL's own syntax uses them where a name could stand: between, current, exclude, exists,
+  // set, unbounded and unknown; those still need quotes as names.
+  private static final Pattern DIALECT_KEYWORD =
+      Pattern.compile(
+          "(?i)(?<![\\w\"$])(absent|connect_by_root|csv|distinctrow|errors|excludes|extend|fbv|file"
+              + "|final|force|import|includes|minus|nocycle|output|pivot|preferring|prewhere|prior"
+              + "|qualify|returns|sample|script|semi|settings|sql_cache|sql_calc_found_rows"
+              + "|sql_no_cache|statement|unpivot|use|verify|xmlserialize|xor)(?![\\w\"$])(?!\\s*\\()");
+  // Type names JSQLParser reads as the start of a type where a column is named: quoted only where
+  // an expression starts, and not before a literal (int '5'; outsideLiterals ends the code before a
+  // literal with a NUL), so that a type (id int, ::uuid, CAST(x AS int)) stays one.
+  private static final Pattern TYPE_AS_NAME =
+      Pattern.compile(
+          "(?i)(?<=(?:\\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|HAVING|WHEN|THEN|ELSE|RETURNING)"
+              + "\\s{1,64}|[,(=<>+\\-*/%]\\s{0,64}))(bigint|blob|bool|bytea|decimal|double|enum|float"
+              + "|float4|float8|hugeint|int|int1|int2|int4|int8|integer|long|map|numeric|nvarchar|real"
+              + "|short|smallint|tinyint|ubigint|uhugeint|uinteger|usmallint|utinyint|uuid|varbinary"
+              + "|varchar)(?![\\w\"$])(?!\\s*(?:\\(|\\[|'|\u0000|precision\\b))");
+
+  /** The statement with the names above quoted, as PostgreSQL reads them: lower case. */
+  static String quotedNames(String sql) {
+    return outsideLiterals(
+        sql,
+        code -> {
+          StringBuilder out = new StringBuilder(code.length());
+          Matcher m = DIALECT_KEYWORD.matcher(code);
+          while (m.find()) {
+            m.appendReplacement(out, "\"" + m.group(1).toLowerCase(Locale.ROOT) + "\"");
+          }
+          m.appendTail(out);
+          String keywords = out.toString();
+          out.setLength(0);
+          m = TYPE_AS_NAME.matcher(keywords);
+          while (m.find()) {
+            m.appendReplacement(out, "\"" + m.group(1).toLowerCase(Locale.ROOT) + "\"");
+          }
+          m.appendTail(out);
+          return out.toString();
+        });
   }
 
   /** Rewrites PostgreSQL syntax that JSQLParser does not accept. */
