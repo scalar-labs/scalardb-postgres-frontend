@@ -195,6 +195,13 @@ public class QueryProcessor {
       Pattern.compile(
           "(?is)^\\s*(?:SET|RESET)\\s+(?:(?:SESSION|LOCAL)\\s+)?(?:ROLE\\b|SESSION\\s+AUTHORIZATION|SESSION_AUTHORIZATION\\b)");
 
+  // back to the user who logged in: the only user an authenticated session runs as anyway
+  private static final Pattern IDENTITY_DEFAULT =
+      Pattern.compile(
+          "(?is)(?:SET\\s+(?:(?:SESSION|LOCAL)\\s+)?SESSION\\s+AUTHORIZATION\\s+DEFAULT"
+              + "|RESET\\s+(?:SESSION\\s+AUTHORIZATION|SESSION_AUTHORIZATION))");
+  private static final Pattern CLOSE = Pattern.compile("(?is)CLOSE\\s+(.+?)");
+
   @Nullable private Authenticator.Identity identity; // the authenticated user, if any
 
   public QueryProcessor(
@@ -290,7 +297,9 @@ public class QueryProcessor {
 
   /** Records SET and RESET in the session settings; returns a warning for the client, if any. */
   @Nullable private String setting(String sql) {
-    if (identity != null && SET_IDENTITY.matcher(sql).find()) {
+    if (identity != null
+        && SET_IDENTITY.matcher(sql).find()
+        && !IDENTITY_DEFAULT.matcher(QueryParser.trimStatement(sql)).matches()) {
       // session_authorization and current_role would lie about who the calls run as
       throw new PgException.Argument(
           "0A000",
@@ -938,6 +947,21 @@ public class QueryProcessor {
         return active
             ? new Rows(null, Plan.Cursor.EMPTY)
             : warning("there is no transaction in progress");
+      case "CLOSE":
+        {
+          // no cursors here (DECLARE is not supported), so CLOSE ALL closes nothing; Npgsql's
+          // pool reset sends it (issue 32)
+          Matcher close = CLOSE.matcher(QueryParser.trimStatement(sql));
+          if (close.matches() && !close.group(1).equalsIgnoreCase("ALL")) {
+            throw new PgException.Argument(
+                "34000", "cursor \"" + close.group(1) + "\" does not exist");
+          }
+          lastCommandTag = "CLOSE CURSOR ALL";
+          return new Rows(null, Plan.Cursor.EMPTY);
+        }
+      case "UNLISTEN":
+        lastCommandTag = "UNLISTEN"; // no LISTEN here, so nothing to stop listening to
+        return new Rows(null, Plan.Cursor.EMPTY);
       case "SAVEPOINT":
         if (!inTransaction()) {
           throw new PgException.State("25P01", "SAVEPOINT can only be used in transaction blocks");
@@ -1548,6 +1572,8 @@ public class QueryProcessor {
       case "DISCARD":
       case "SAVEPOINT":
       case "RELEASE":
+      case "CLOSE":
+      case "UNLISTEN":
         return columns;
       case "SHOW":
         {

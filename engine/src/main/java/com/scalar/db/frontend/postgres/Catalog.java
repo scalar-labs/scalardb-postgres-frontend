@@ -714,13 +714,14 @@ final class Catalog {
     type(5078, "anycompatiblearray", "anycompatiblearray");
     type(2279, "trigger", "trigger"); // what psql's \\df tells trigger functions apart by
     type(3838, "event_trigger", "event_trigger");
+    type(2278, "void", "void"); // what pg_advisory_unlock_all() returns
     type(2249, "record", "record"); // what aclexplode() and a whole-row reference are
     type(1033, "aclitem", "aclitem"); // relacl's and nspacl's elements
   }
 
   private static final java.util.Set<Long> PSEUDO_TYPES =
       new java.util.HashSet<>(
-          Arrays.asList(2276L, 2277L, 2283L, 2776L, 5077L, 5078L, 2279L, 3838L, 2249L));
+          Arrays.asList(2276L, 2277L, 2283L, 2776L, 5077L, 5078L, 2278L, 2279L, 3838L, 2249L));
 
   /** pg_get_keywords(): PostgreSQL's SQL keywords, from keywords.txt, read on first use. */
   static List<Map<String, Object>> keywords() {

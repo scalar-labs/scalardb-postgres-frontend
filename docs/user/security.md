@@ -71,7 +71,9 @@ can occur:
 
 A login token lasts for `scalar.db.cluster.auth.auth_token_expiration_time_minutes` (one day by default).
 Set your connection pool's maximum connection lifetime below that value, so that the pool replaces
-connections before their tokens expire. `SET ROLE` and `SET SESSION AUTHORIZATION` are refused.
+connections before their tokens expire. `SET ROLE` and `SET SESSION AUTHORIZATION` are refused, except
+`SET SESSION AUTHORIZATION DEFAULT` and `RESET SESSION AUTHORIZATION`, which return to the user who
+logged in and so change nothing.
 
 :::warning
 
