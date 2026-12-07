@@ -746,13 +746,99 @@ final class Operators {
       this.orderBy = orderBy;
       this.windows = windows;
       this.plan = plan;
+      this.used = usedNames(groupBy, having, expressions, orderBy, windows);
+    }
+
+    // Column names the expressions mention anywhere (subqueries included); null keeps every
+    // column. The group rows are held until the end, so dropping the unread join columns first
+    // keeps a wide join's GROUP BY from holding all of them per input row.
+    @Nullable private final Set<String> used;
+    private final Map<String, Boolean> keep = new HashMap<>();
+
+    private static final java.util.regex.Pattern IDENTIFIER =
+        java.util.regex.Pattern.compile("\"(?:[^\"]|\"\")*\"|[A-Za-z_][A-Za-z0-9_$]*");
+
+    @Nullable private static Set<String> usedNames(
+        @Nullable List<Expression> groupBy,
+        @Nullable Expression having,
+        List<Expression> expressions,
+        List<OrderByElement> orderBy,
+        List<Windows.Spec> windows) {
+      StringBuilder text = new StringBuilder();
+      for (Object o : groupBy == null ? Collections.emptyList() : groupBy) {
+        text.append(o).append('\n');
+      }
+      text.append(having).append('\n');
+      for (Expression e : expressions) {
+        if (e instanceof net.sf.jsqlparser.statement.select.AllColumns
+            || e instanceof net.sf.jsqlparser.statement.select.AllTableColumns) {
+          return null;
+        }
+        text.append(e).append('\n');
+      }
+      for (OrderByElement o : orderBy) {
+        text.append(o).append('\n');
+      }
+      for (Windows.Spec w : windows) {
+        text.append(w.call).append('\n');
+      }
+      String all = text.toString();
+      if (all.contains(".*") || all.contains(".\"*\"")) {
+        return null; // a whole-row reference reads every column of its table
+      }
+      Set<String> names = new HashSet<>();
+      java.util.regex.Matcher m = IDENTIFIER.matcher(all);
+      while (m.find()) {
+        names.add(QueryParser.unquote(m.group()));
+      }
+      return names;
+    }
+
+    /** Whether a row key may be read: its column part (after any dot) is a used name. */
+    private boolean kept(Set<String> names, String key) {
+      return keep.computeIfAbsent(
+          key,
+          k -> {
+            if (k.indexOf('$') >= 0 || k.indexOf('\u0000') >= 0 || k.indexOf('.') < 0) {
+              return true; // hidden keys (markers, window and aggregate values) stay
+            }
+            for (int i = k.indexOf('.'); i >= 0; i = k.indexOf('.', i + 1)) {
+              if (names.contains(k.substring(i + 1))) {
+                return true;
+              }
+            }
+            return false;
+          });
+    }
+
+    private Plan.Cursor narrowed(Set<String> names) {
+      return new Plan.Cursor() {
+        @Override
+        @Nullable public Map<String, Object> next() {
+          Map<String, Object> row = input.next();
+          if (row == null) {
+            return null;
+          }
+          Map<String, Object> out = new LinkedHashMap<>();
+          row.forEach(
+              (k, v) -> {
+                if (kept(names, k)) {
+                  out.put(k, v);
+                }
+              });
+          return out;
+        }
+
+        @Override
+        public void close() {}
+      };
     }
 
     @Override
     void start(Execution execution) {
       super.start(execution);
       Evaluator.Context ctx = plan.context(execution.outer);
-      List<Map<String, Object>> rows = QueryParser.drain(input);
+      List<Map<String, Object>> rows = QueryParser.drain(used == null ? input : narrowed(used));
       List<List<Map<String, Object>>> grouped = new ArrayList<>();
       if (groupingSets != null) {
         // One grouping per set; the grouping columns outside the set read as NULL in that set's
