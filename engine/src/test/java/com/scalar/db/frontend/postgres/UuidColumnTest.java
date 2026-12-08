@@ -81,7 +81,9 @@ public class UuidColumnTest {
   public void select_ShouldDescribeTheColumnsAsUuid() throws Exception {
     Plan plan = parser.parse("SELECT id, ref, id::text AS t FROM u");
     assertThat(plan.outputOids()).containsExactly(2950, 2950, 25);
-    assertThat(plan.execute(transaction)).extracting(r -> r.get("id")).containsExactly(A);
+    assertThat(plan.execute(transaction))
+        .extracting(r -> String.valueOf(r.get("id")))
+        .containsExactly(A);
     // a placeholder for a uuid column is a uuid, which a driver sends as one
     assertThat(parser.parse("INSERT INTO u VALUES ($1, $2)", Arrays.asList(A, null)).parameterOids)
         .containsEntry(1, 2950)
@@ -107,10 +109,75 @@ public class UuidColumnTest {
                 .parse(
                     "SELECT ref FROM u WHERE id = '{" + A.toUpperCase(java.util.Locale.ROOT) + "}'")
                 .execute(transaction))
-        .extracting(r -> r.get("ref"))
+        .extracting(r -> String.valueOf(r.get("ref")))
         .containsExactly(B);
     assertThat(parser.parse("SELECT id FROM u WHERE ref > '" + A + "'").execute(transaction))
         .hasSize(1);
     assertThat(state("SELECT id FROM u WHERE id = 'nope'")).isEqualTo("22P02");
+  }
+
+  @Test
+  public void evaluatedComparisons_ShouldReadQuotedValuesAsUuids() throws Exception {
+    String upper = "'" + A.toUpperCase(java.util.Locale.ROOT) + "'";
+    assertThat(parser.parse("SELECT id = " + upper + " AS m FROM u").execute(transaction))
+        .extracting(r -> r.get("m"))
+        .containsExactly(true);
+    assertThat(
+            parser
+                .parse("SELECT $1 = id AS m FROM u", Arrays.asList(upper.replace("'", "")))
+                .execute(transaction))
+        .extracting(r -> r.get("m"))
+        .containsExactly(true);
+    for (String where :
+        new String[] {
+          "id IS NOT DISTINCT FROM " + upper,
+          "NOT (id <> " + upper + ")",
+          "(id, ref) = (" + upper + ", '{" + B + "}')",
+          "id = " + upper + " OR ref IS NULL",
+        }) {
+      assertThat(parser.parse("SELECT ref FROM u WHERE " + where).execute(transaction))
+          .as(where)
+          .hasSize(1);
+    }
+    assertThat(
+            parser.parse("SELECT id FROM u GROUP BY id HAVING id = " + upper).execute(transaction))
+        .hasSize(1);
+    assertThat(
+            parser.parse("SELECT ref FROM u WHERE id NOT IN (" + upper + ")").execute(transaction))
+        .isEmpty();
+    // nothing to delete: the one row is the uuid the literal names
+    parser.parse("DELETE FROM u WHERE id NOT IN (" + upper + ")").execute(transaction);
+    assertThat(executed).noneMatch(o -> o instanceof com.scalar.db.api.Delete);
+    assertThat(state("SELECT id = 'nope' FROM u")).isEqualTo("22P02");
+  }
+
+  @Test
+  public void operatorsUuidLacks_ShouldFailAsInPostgres() throws Exception {
+    // no LIKE on a uuid, and no = with a number or a text value
+    for (String where :
+        new String[] {
+          "id LIKE 'a0ee%'",
+          "id = 5",
+          "id = '" + A + "'::text",
+          "id IN ('" + A + "'::varchar)",
+          "id = ref || ''",
+          "id = upper('" + A + "')",
+        }) {
+      assertThat(state("SELECT ref FROM u WHERE " + where)).as(where).isEqualTo("42883");
+    }
+    try {
+      parser.parse("SELECT ref FROM u WHERE id = 5").execute(transaction);
+    } catch (PgException.Argument e) {
+      assertThat(e).hasMessageContaining("uuid = integer");
+    }
+    assertThat(state("SELECT '" + A + "'::uuid LIKE 'a%'")).isEqualTo("42883");
+    // casts and uuid functions compare as uuids
+    assertThat(
+            parser
+                .parse(
+                    "SELECT id = '" + A.toUpperCase(java.util.Locale.ROOT) + "'::uuid AS m FROM u")
+                .execute(transaction))
+        .extracting(r -> r.get("m"))
+        .containsExactly(true);
   }
 }

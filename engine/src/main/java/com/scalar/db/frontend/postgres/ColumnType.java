@@ -948,7 +948,7 @@ final class ColumnType {
             return null;
           }
           try {
-            return Evaluator.uuid(s); // in upper case or braces from another client: still it
+            return new Evaluator.Uuid(Evaluator.uuid(s)); // upper case or braces: still it
           } catch (PgException.Argument invalid) {
             throw corrupted(stored, table);
           }
