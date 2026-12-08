@@ -673,7 +673,13 @@ public class QueryParserTest {
                         + " 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid AS u, '{\"a\":1}'::json::text AS j")
                 .execute(transaction))
         .containsExactly(
-            map("n", 36L, "u", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "j", "{\"a\":1}"));
+            map(
+                "n",
+                36L,
+                "u",
+                new Evaluator.Uuid("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+                "j",
+                "{\"a\":1}"));
     assertThat(parser.parse("ANALYZE t").commandTag(0)).isEqualTo("ANALYZE");
     assertThat(parser.parse("VACUUM ANALYZE t").commandTag(0)).isEqualTo("VACUUM");
     assertThat(parser.parse("SELECT 1 EXCEPT ALL SELECT 2").execute(transaction))

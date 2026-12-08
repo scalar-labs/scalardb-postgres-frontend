@@ -608,6 +608,7 @@ final class Evaluator {
         return Number.class;
       }
       if (x instanceof String
+          || x instanceof Uuid
           || x instanceof Boolean
           || x instanceof LocalDate
           || x instanceof LocalTime
@@ -1398,6 +1399,10 @@ final class Evaluator {
             Pattern.compile(
                 pattern.pattern(),
                 pattern.flags() | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+      }
+      if (v instanceof Uuid) {
+        throw new PgException.Argument(
+            "42883", "operator does not exist: uuid " + (like.isNot() ? "!~~" : "~~") + " unknown");
       }
       boolean matches = match(pattern, String.valueOf(v), true);
       return matches != like.isNot();
@@ -2296,6 +2301,11 @@ final class Evaluator {
   static int compare(Object a, Object b) {
     a = a instanceof Catalog.Reg ? (Object) ((Catalog.Reg) a).oid : a;
     b = b instanceof Catalog.Reg ? (Object) ((Catalog.Reg) b).oid : b;
+    if (a instanceof Uuid || b instanceof Uuid) {
+      // a quoted value is uuid input (upper case, braces; 22P02 if it is none), as PostgreSQL
+      // reads it; the canonical texts then sort as uuids do, by their bytes
+      return Uuid.of(a).text.compareTo(Uuid.of(b).text);
+    }
     if (a instanceof Json.Value || b instanceof Json.Value) {
       if (a instanceof Json.Value && !((Json.Value) a).binary
           || b instanceof Json.Value && !((Json.Value) b).binary) {
@@ -2884,7 +2894,7 @@ final class Evaluator {
   }
 
   static String text(Object v) {
-    if (v instanceof Json.Value || v instanceof Catalog.Reg) {
+    if (v instanceof Json.Value || v instanceof Catalog.Reg || v instanceof Uuid) {
       return v.toString();
     }
     if (v instanceof BigDecimal) {
@@ -3095,6 +3105,67 @@ final class Evaluator {
       }
     }
     return sb;
+  }
+
+  /**
+   * A uuid's canonical text (lower case, hyphenated), read as PostgreSQL's uuid_in reads it: 32 hex
+   * digits, optionally in braces, with a hyphen allowed after any group of four; nothing around it.
+   */
+  static String uuid(String s) {
+    StringBuilder hex = new StringBuilder(32);
+    int i = s.startsWith("{") ? 1 : 0;
+    for (int digits = 0; digits < 32; digits++) {
+      if (i >= s.length() || "0123456789abcdefABCDEF".indexOf(s.charAt(i)) < 0) {
+        throw invalidUuid(s);
+      }
+      hex.append(Character.toLowerCase(s.charAt(i++)));
+      if (digits % 4 == 3 && digits < 31 && i < s.length() && s.charAt(i) == '-') {
+        i++;
+      }
+    }
+    if (s.startsWith("{") ? !s.substring(i).equals("}") : i != s.length()) {
+      throw invalidUuid(s);
+    }
+    return hex.insert(20, '-').insert(16, '-').insert(12, '-').insert(8, '-').toString();
+  }
+
+  /** A uuid value, held as its canonical text: equal, hashed and ordered as PostgreSQL's uuid. */
+  static final class Uuid {
+    final String text;
+
+    Uuid(String canonical) {
+      this.text = canonical;
+    }
+
+    /** A uuid, or text read as uuid input; any other value has no comparison with a uuid. */
+    static Uuid of(Object v) {
+      if (v instanceof Uuid) {
+        return (Uuid) v;
+      }
+      if (v instanceof String) {
+        return new Uuid(uuid((String) v));
+      }
+      throw new PgException.Argument("42883", "operator does not exist: uuid = " + typeLabel(v));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Uuid && ((Uuid) o).text.equals(text);
+    }
+
+    @Override
+    public int hashCode() {
+      return text.hashCode();
+    }
+
+    @Override
+    public String toString() {
+      return text;
+    }
+  }
+
+  private static PgException.Argument invalidUuid(String s) {
+    return new PgException.Argument("22P02", "invalid input syntax for type uuid: \"" + s + "\"");
   }
 
   static String hex(byte[] bytes) {
@@ -4203,7 +4274,7 @@ final class Evaluator {
         return v instanceof Interval ? v : Interval.parse(s);
       }
       if (t.equals("uuid")) {
-        return java.util.UUID.fromString(s.trim()).toString();
+        return v instanceof Uuid ? v : new Uuid(uuid(s));
       }
       if (t.equals("json") || t.equals("jsonb")) {
         boolean binary = t.equals("jsonb");
@@ -4658,7 +4729,7 @@ final class Evaluator {
       case "LOWER":
         return caseMapped(str(args, 0), false);
       case "GEN_RANDOM_UUID":
-        return java.util.UUID.randomUUID().toString();
+        return new Uuid(java.util.UUID.randomUUID().toString());
       case "CURRENT_TIMESTAMP":
       case "LOCALTIMESTAMP":
       case "CURRENT_TIME":

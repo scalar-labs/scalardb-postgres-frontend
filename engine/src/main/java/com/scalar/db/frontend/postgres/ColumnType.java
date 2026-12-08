@@ -46,6 +46,8 @@ final class ColumnType {
     JSON,
     /** jsonb: JSON text as PostgreSQL normalises it (keys sorted, last duplicate kept). */
     JSONB,
+    /** uuid: its canonical text, lower case and hyphenated, which sorts as PostgreSQL's uuid. */
+    UUID,
     /**
      * timestamp(p) or timestamptz(p) with p up to 3, stored as ScalarDB's own: a written value is
      * rounded to p digits, as PostgreSQL rounds it. Without p (or above 3) a column is NATIVE, and
@@ -152,6 +154,8 @@ final class ColumnType {
         return new ColumnType(Kind.JSON, DataType.TEXT, 0, 0, 0);
       case "jsonb":
         return new ColumnType(Kind.JSONB, DataType.TEXT, 0, 0, 0);
+      case "uuid":
+        return new ColumnType(Kind.UUID, DataType.TEXT, 0, 0, 0);
       default:
         return of(QueryParser.columnType(declared));
     }
@@ -223,6 +227,9 @@ final class ColumnType {
       case "JSONB/TEXT":
         t = new ColumnType(sqlType.equals("JSON") ? Kind.JSON : Kind.JSONB, DataType.TEXT, 0, 0, 0);
         break;
+      case "UUID/TEXT":
+        t = new ColumnType(Kind.UUID, DataType.TEXT, 0, 0, 0);
+        break;
       case "TIMESTAMP/TIMESTAMP":
       case "TIMESTAMPTZ/TIMESTAMPTZ":
         if (precision == null || p < 0 || p > 3) {
@@ -256,6 +263,7 @@ final class ColumnType {
         return "SMALLINT";
       case JSON:
       case JSONB:
+      case UUID:
         return kind.name();
       case TIMESTAMP:
         return storage.name(); // TIMESTAMP or TIMESTAMPTZ
@@ -297,6 +305,7 @@ final class ColumnType {
         return "INT";
       case JSON:
       case JSONB:
+      case UUID:
         return "TEXT";
       case TIMESTAMP:
         return storage.name(); // ScalarDB's own type
@@ -390,6 +399,8 @@ final class ColumnType {
         return 114;
       case JSONB:
         return 3802;
+      case UUID:
+        return 2950;
       default:
         return Catalog.typeOid(storage);
     }
@@ -451,6 +462,8 @@ final class ColumnType {
       case JSON:
       case JSONB:
         return jsonText(v);
+      case UUID:
+        return Evaluator.uuid(Evaluator.text(v));
       case TIMESTAMP:
         return Evaluator.roundedTo(temporal(v), precision); // as PostgreSQL rounds to timestamp(p)
       case UNKNOWN_ENCODING:
@@ -593,6 +606,10 @@ final class ColumnType {
       case JSON:
       case JSONB:
         return v == null ? TextColumn.ofNull(storageName) : TextColumn.of(storageName, jsonText(v));
+      case UUID:
+        return v == null
+            ? TextColumn.ofNull(storageName)
+            : TextColumn.of(storageName, Evaluator.uuid(Evaluator.text(v)));
       case TIMESTAMP:
         {
           boolean tz = storage == DataType.TIMESTAMPTZ;
@@ -920,6 +937,18 @@ final class ColumnType {
           try {
             // a jsonb another client stored unnormalised still reads as jsonb
             return Json.cast(s, kind == Kind.JSONB);
+          } catch (PgException.Argument invalid) {
+            throw corrupted(stored, table);
+          }
+        }
+      case UUID:
+        {
+          String s = stored.getTextValue();
+          if (s == null) {
+            return null;
+          }
+          try {
+            return new Evaluator.Uuid(Evaluator.uuid(s)); // upper case or braces: still it
           } catch (PgException.Argument invalid) {
             throw corrupted(stored, table);
           }

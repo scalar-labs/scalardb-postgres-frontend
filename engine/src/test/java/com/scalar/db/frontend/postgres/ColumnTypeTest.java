@@ -10,6 +10,7 @@ import com.scalar.db.io.IntColumn;
 import com.scalar.db.io.TextColumn;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,6 +56,7 @@ public class ColumnTypeTest {
     "'int2', SMALLINT, SMALLINT, INT, , , ",
     "'json', JSON, JSON, TEXT, , , ",
     "'JSONB', JSONB, JSONB, TEXT, , , ",
+    "'uuid', UUID, UUID, TEXT, , , ",
   })
   public void declared_ModifiedTypes_ShouldHaveTheirRowAndReadItBack(
       String type,
@@ -395,6 +397,7 @@ public class ColumnTypeTest {
       {declared("char(3)"), TextColumn.of("c", "abcd")},
       {declared("smallint"), IntColumn.of("s", 40000)},
       {declared("jsonb"), TextColumn.of("j", "{bad")},
+      {declared("uuid"), TextColumn.of("u", "not-a-uuid")},
     };
     for (Object[] c : cases) {
       ColumnType t = (ColumnType) c[0];
@@ -459,6 +462,47 @@ public class ColumnTypeTest {
     assertThat(jsonb.oid()).isEqualTo(3802);
     assertThat(jsonb.comparableWhenStored()).isFalse();
     assertThat(state(() -> jsonb.checkKeyable("b", 18))).isEqualTo("0A000");
+  }
+
+  @Test
+  public void uuid_ShouldBeReadAsPostgresReadsItAndKeptCanonical() {
+    String canonical = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    for (String input :
+        new String[] {
+          canonical,
+          "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+          "{a0eebc99-9c0b4ef8-bb6d6bb9-bd380a11}",
+          "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+          "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11",
+        }) {
+      assertThat(Evaluator.uuid(input)).as(input).isEqualTo(canonical);
+    }
+    // as uuid_in: no spaces, a hyphen only after a group of four, braces in pairs
+    for (String input :
+        new String[] {
+          " " + canonical,
+          canonical + " ",
+          "a0eebc9-99c0b-4ef8-bb6d-6bb9bd380a11",
+          "{" + canonical,
+          canonical + "}",
+          canonical + "0",
+          "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1g",
+          "1-1-1-1-1",
+          "",
+        }) {
+      assertThat(state(() -> Evaluator.uuid(input))).as(input).isEqualTo("22P02");
+    }
+    ColumnType u = declared("uuid");
+    assertThat(u.coerce("A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11")).isEqualTo(canonical);
+    assertThat(u.exact("u", "{" + canonical + "}")).isEqualTo(TextColumn.of("u", canonical));
+    assertThat(state(() -> u.exact("u", "nope"))).isEqualTo("22P02");
+    assertThat(u.decode(TextColumn.of("u", canonical.toUpperCase(Locale.ROOT)), "t"))
+        .isEqualTo(new Evaluator.Uuid(canonical));
+    assertThat(u.oid()).isEqualTo(2950);
+    assertThat(u.sqlName()).isEqualTo("uuid");
+    // the canonical text sorts as PostgreSQL sorts uuids (by their bytes): a key, pushed down
+    assertThat(u.comparableWhenStored()).isTrue();
+    u.checkKeyable("u", 18);
   }
 
   @Test

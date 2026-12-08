@@ -156,7 +156,7 @@ class TypeStore {
       throw new PgException.Argument(
           "55000",
           "a column type this frontend must record (NUMERIC, DECIMAL, VARCHAR(n), CHAR(n),"
-              + " SMALLINT, JSON, JSONB) needs its metadata table: run CREATE FRONTEND METADATA"
+              + " SMALLINT, JSON, JSONB, UUID, TIMESTAMP(p)) needs its metadata table: run CREATE FRONTEND METADATA"
               + " TABLES as a superuser first");
     }
   }
