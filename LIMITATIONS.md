@@ -341,6 +341,15 @@ the result is not what PostgreSQL would return.
   the writes before it and runs on its own, so a later failure no longer undoes those earlier writes.
   The reason is that ScalarDB refuses a scan over records its transaction already wrote
   (`DB-CORE-10106`). Inside `BEGIN` ... `COMMIT` the mix stays atomic, but such a scan fails.
+  Most syntax errors are found before anything runs, as in PostgreSQL: if a statement of a Query
+  string is refused by the SQL parser, or the string ends inside a quote or a comment, none of its
+  statements run. Some are found only when they run, after the statements before them:
+  - statements the frontend reads without its SQL parser: `BEGIN`, `COMMIT`, `ROLLBACK`,
+    `SAVEPOINT`, `RELEASE`, `SET`, `RESET`, `SHOW`, `DISCARD`, `CLOSE`, `UNLISTEN`, `DEALLOCATE`,
+    `EXPLAIN`, `VACUUM`, users and privileges;
+  - PostgreSQL commands the frontend does not support (`LISTEN`, `COPY`, `LOCK`, `DO`, `CALL`,
+    `CREATE EXTENSION`, ...), and text the parser takes for one of them, such as a `DROP` or
+    `ALTER` it cannot read: these are refused as unsupported when they run.
 - **A value where PostgreSQL raises an error.** `REAL` arithmetic runs in double precision, so a
   product beyond `3.4e38` is returned rather than refused; an aggregate that would overflow in a
   group that `HAVING` discards is never evaluated; `round(double, n)` and `max(boolean)` are

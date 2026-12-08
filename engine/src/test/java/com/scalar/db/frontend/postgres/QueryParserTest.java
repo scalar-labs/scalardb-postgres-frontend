@@ -139,6 +139,33 @@ public class QueryParserTest {
   }
 
   @Test
+  public void unterminated_ShouldFindOnlyAnOpenQuoteOrComment() {
+    for (String open :
+        new String[] {
+          "'",
+          "SELECT 'a",
+          "SELECT \"a",
+          "SELECT 1 /* a",
+          "SELECT 1 /* a /* b */",
+          "SELECT $$a",
+          "SELECT $q$a$$",
+          "SELECT E'a\\'",
+          "SELECT 'it''s"
+        }) {
+      assertThat(QueryParser.unterminated(open)).as(open).isTrue();
+    }
+    for (String closed :
+        new String[] {
+          "SELECT 'a;b'", "SELECT E'a\\'b;'", "SELECT E'a\\\\'", "SELECT $$a;b$$",
+          "SELECT $q$a$q$", "SELECT 1 -- note 'q", "SELECT 1 /* a /* b */ */", "SELECT 'it''s'",
+          "SELECT ''", "SELECT ''''", "SELECT \"a\"\"b\"", "SELECT foo_$x$y FROM t",
+          "SELECT a$b$ FROM t", "SELECT $1", ""
+        }) {
+      assertThat(QueryParser.unterminated(closed)).as(closed).isFalse();
+    }
+  }
+
+  @Test
   public void parse_Step4Functions_ShouldGivePostgreSqlResults() throws Exception {
     // values as PostgreSQL 18 prints them (checked against it), numeric scales included
     String[][] cases = {
