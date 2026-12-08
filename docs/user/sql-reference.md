@@ -61,7 +61,7 @@ types further, as described in the ScalarDB documentation.
 | `char(n)`, `character(n)` | `TEXT` | Yes | Padded with spaces as in PostgreSQL. |
 | `varchar(n)`, `character varying(n)` | `TEXT` | Yes | Length checked as in PostgreSQL. |
 | `text` | `TEXT` | Yes | |
-| `uuid` | `TEXT` | Yes | The column is a `text` column. |
+| `uuid` | `TEXT` | Yes | Kept as `uuid`: clients read it as their UUID type. Values are stored in PostgreSQL's canonical text form, which sorts as `uuid` does. A `uuid` column created by an earlier release stays a `text` column. |
 | `bytea` | `BLOB` | Yes | |
 | `date` | `DATE` | Yes | Years 1000 to 9999. |
 | `time` | `TIME` | Yes | Microseconds, as in PostgreSQL. |
