@@ -497,7 +497,7 @@ public class ColumnTypeTest {
     assertThat(u.exact("u", "{" + canonical + "}")).isEqualTo(TextColumn.of("u", canonical));
     assertThat(state(() -> u.exact("u", "nope"))).isEqualTo("22P02");
     assertThat(u.decode(TextColumn.of("u", canonical.toUpperCase(Locale.ROOT)), "t"))
-        .isEqualTo(canonical);
+        .isEqualTo(new Evaluator.Uuid(canonical));
     assertThat(u.oid()).isEqualTo(2950);
     assertThat(u.sqlName()).isEqualTo("uuid");
     // the canonical text sorts as PostgreSQL sorts uuids (by their bytes): a key, pushed down
