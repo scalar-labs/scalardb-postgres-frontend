@@ -1553,6 +1553,37 @@ public class QueryProcessor {
    * @throws IllegalArgumentException if the SQL is invalid or unsupported
    * @throws ExecutionException if the table metadata cannot be retrieved
    */
+  // The statements open() answers itself, without the parser: kept in step with its switch.
+  // DEALLOCATE is the server's (PostgresServer#run)
+  private static final java.util.Set<String> OWN_STATEMENTS =
+      new java.util.HashSet<>(
+          Arrays.asList(
+              "BEGIN",
+              "START",
+              "COMMIT",
+              "END",
+              "ROLLBACK",
+              "ABORT",
+              "CLOSE",
+              "UNLISTEN",
+              "SAVEPOINT",
+              "RELEASE",
+              "SET",
+              "RESET",
+              "DISCARD",
+              "SHOW",
+              "DEALLOCATE"));
+
+  /**
+   * Fails as running {@code sql} would if its grammar is wrong, without running it; see
+   * QueryParser#checkGrammar. The statements this class answers itself are left to their run.
+   */
+  public void checkGrammar(String sql) {
+    if (!OWN_STATEMENTS.contains(firstWord(sql))) {
+      parser.checkGrammar(sql);
+    }
+  }
+
   public Map<String, DataType> describe(String sql) throws ExecutionException {
     return describe(sql, Collections.emptyList());
   }

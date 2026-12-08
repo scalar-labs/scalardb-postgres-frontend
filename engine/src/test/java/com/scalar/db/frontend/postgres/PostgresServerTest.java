@@ -1606,6 +1606,140 @@ public class PostgresServerTest {
     }
   }
 
+  @Test
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "UNENCRYPTED_SOCKET",
+      justification = "A test speaking the plaintext protocol to a local server")
+  public void simpleQuery_GrammarErrorInALaterStatement_ShouldRunNone() throws Exception {
+    // As PostgreSQL parses a Query whole: a write before a broken statement does not run (a write
+    // and a read are not wrapped in one transaction, so it would have committed on its own).
+    // Sent over a raw socket: pgjdbc looks at the text itself and would refuse some of these
+    String[] queries = {
+      "UPDATE t SET name = 'y' WHERE id = 1; SELECT FROM WHERE garbage",
+      // injections that need no comment: what is left of the application's statement after the
+      // injected UPDATE is broken, and is all that stops the UPDATE
+      "SELECT id FROM t WHERE name = 'x'; UPDATE t SET name = 'y' WHERE id = 1; '",
+      "SELECT id FROM t WHERE id = 1; UPDATE t SET name = 'y' WHERE id = 1; AND id = 2",
+      "UPDATE t SET name = 'y' WHERE id = 1; SELECT 1 /* never closed",
+      "UPDATE t SET name = 'y' WHERE id = 1; SELECT \"never closed",
+      "UPDATE t SET name = 'y' WHERE id = 1; SELECT $q$never closed",
+      // statements the frontend answers without its parser, left open
+      "UPDATE t SET name = 'y' WHERE id = 1; SHOW '",
+      "UPDATE t SET name = 'y' WHERE id = 1; SET application_name = 'abc",
+      "UPDATE t SET name = 'y' WHERE id = 1; SET application_name = $q$abc"
+    };
+    try (java.net.Socket socket = new java.net.Socket("localhost", server.getPort());
+        java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
+        java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream())) {
+      socket.setSoTimeout(5000);
+      startup(out);
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      for (String query : queries) {
+        query(out, query);
+        assertThat(readUntil(in, 'Z')).as(query).isEqualTo("42601");
+        assertThat(readUntil(in, 'Z')).isEmpty(); // ReadyForQuery: the session goes on
+        verify(manager, never()).mutate(any());
+        verify(transaction, never()).mutate(any());
+      }
+    }
+  }
+
+  private static void query(java.io.DataOutputStream out, String sql) throws java.io.IOException {
+    byte[] body = (sql + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    out.writeByte('Q');
+    out.writeInt(4 + body.length);
+    out.write(body);
+    out.flush();
+  }
+
+  @Test
+  public void simpleQuery_UnsupportedCommandAfterAWrite_ShouldFailAsBefore() throws Exception {
+    // a PostgreSQL command the frontend cannot read fails when it runs, after the statements
+    // before it, as it did before Queries were checked ahead of time
+    try (Connection connection = connect("?preferQueryMode=simple");
+        Statement statement = connection.createStatement()) {
+      assertThatThrownBy(() -> statement.execute("UPDATE t SET name = 'y' WHERE id = 1; LISTEN ch"))
+          .isInstanceOf(SQLException.class);
+    }
+    verify(manager).mutate(any());
+  }
+
+  @Test
+  public void simpleQuery_ValidStatements_ShouldStillAllRun() throws Exception {
+    // the check ahead of time refuses nothing that runs: the write before a read still runs
+    try (Connection connection = connect("?preferQueryMode=simple");
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "UPDATE t SET name = 'y' WHERE id = 1; WITH w AS (SELECT id FROM t) SELECT id FROM w;"
+              + " SELECT pg_advisory_unlock_all(); SET search_path = ns; SHOW search_path");
+    }
+    verify(manager).mutate(any());
+  }
+
+  @Test
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "UNENCRYPTED_SOCKET",
+      justification = "A test speaking the plaintext protocol to a local server")
+  public void protocol_TrailingBytesAndSeveralStatementsInParse_ShouldBeRefused() throws Exception {
+    try (java.net.Socket socket = new java.net.Socket("localhost", server.getPort());
+        java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
+        java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream())) {
+      socket.setSoTimeout(5000);
+      startup(out);
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      // a zero byte inside a Query: the part after it must not be dropped, leaving a shorter
+      // statement ("... WHERE id = 1" without its last condition) to run
+      byte[] query =
+          "UPDATE t SET name = 'y' WHERE id = 1\0 AND false\0"
+              .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      out.writeByte('Q');
+      out.writeInt(4 + query.length);
+      out.write(query);
+      out.flush();
+      assertThat(readUntil(in, 'Z')).isEqualTo("08P01");
+      assertThat(readUntil(in, 'Z')).isEmpty(); // ReadyForQuery: the session goes on
+      // and inside a Parse, laid out so that only the bytes after the parameter count are left
+      // over. The refused Parse must not replace the statement of that name: a later Bind of "s"
+      // runs the SELECT prepared first, not the UPDATE without its last condition
+      parse(out, "s", "SELECT id FROM t WHERE id = 2");
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      java.io.ByteArrayOutputStream bad = new java.io.ByteArrayOutputStream();
+      bad.write("s\0UPDATE t SET name = 'y' WHERE id = 1\0".getBytes(StandardCharsets.UTF_8));
+      bad.write(new byte[] {0, 0}); // no parameter types
+      bad.write(" AND false\0".getBytes(StandardCharsets.UTF_8));
+      bad.write(new byte[] {0, 0});
+      out.writeByte('P');
+      out.writeInt(4 + bad.size());
+      out.write(bad.toByteArray());
+      out.writeByte('S');
+      out.writeInt(4);
+      out.flush();
+      assertThat(readUntil(in, 'Z')).isEqualTo("08P01");
+      assertThat(readUntil(in, 'Z')).isEmpty(); // ReadyForQuery: the session goes on
+      // Bind: portal "", statement "s", no parameter formats, no values, no result formats
+      byte[] bind = "\0s\0\0\0\0\0\0\0".getBytes(StandardCharsets.UTF_8);
+      out.writeByte('B');
+      out.writeInt(4 + bind.length);
+      out.write(bind);
+      out.writeByte('E');
+      out.writeInt(4 + 5);
+      out.write(new byte[] {0, 0, 0, 0, 0}); // portal "", all rows
+      out.writeByte('S');
+      out.writeInt(4);
+      out.flush();
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      // two statements in one Parse: refused, as in PostgreSQL, instead of the second being lost
+      parse(out, "", "SELECT 1; UPDATE t SET name = 'y' WHERE id = 1");
+      assertThat(readUntil(in, 'Z')).isEqualTo("42601");
+      assertThat(readUntil(in, 'Z')).isEmpty(); // ReadyForQuery: the session goes on
+      // one statement with a final semicolon, or a semicolon in a string, is still one
+      parse(out, "", "SELECT ';' FROM t;");
+      assertThat(readUntil(in, 'Z')).isEmpty();
+    }
+    verify(manager, never()).mutate(any());
+    verify(transaction, never()).mutate(any());
+  }
+
   // ---- malformed sizes over a raw socket
 
   private static void startup(java.io.DataOutputStream out) throws java.io.IOException {
