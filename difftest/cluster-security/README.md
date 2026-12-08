@@ -22,7 +22,7 @@ plain `node` module, which runs both features without a licence check.
 2. A Vault dev server holding the keys, with the transit engine (self-managed keys need Kubernetes):
    ```sh
    docker run -d --name sdb-vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=root \
-       -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 --cap-add=IPC_LOCK hashicorp/vault:1.18
+       -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 --cap-add=IPC_LOCK hashicorp/vault:1.18.5@sha256:750bb37c1638fa194ab37053a81618c61bb0491ddec6fccac87c07a8e6cd8166
    docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=root sdb-vault vault secrets enable transit
    ```
    A dev server keeps its keys in memory: after a restart, enable transit again and recreate the
