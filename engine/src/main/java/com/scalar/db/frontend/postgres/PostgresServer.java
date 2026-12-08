@@ -841,7 +841,9 @@ public final class PostgresServer implements AutoCloseable {
     private void dispatch(QueryProcessor processor, int type, ByteBuffer msg) throws Exception {
       switch (type) {
         case 'Q':
-          simpleQuery(processor, readString(msg));
+          String query = readString(msg);
+          checkEnd(msg);
+          simpleQuery(processor, query);
           break;
         case 'P':
           String name = readString(msg);
@@ -850,13 +852,21 @@ public final class PostgresServer implements AutoCloseable {
                 "53000", "too many prepared statements: close some (at most " + MAX_PREPARED + ")");
           }
           String text = readString(msg);
-          reserve(statementBytes, name, text.length());
-          statements.put(name, withoutLeadingComments(text));
-          parameterCounts.put(name, QueryParser.parameterCount(statements.get(name)));
+          if (split(text).size() > 1) {
+            // as PostgreSQL; the statement after the first would otherwise be dropped unseen
+            throw new PgException.Argument(
+                "42601", "cannot insert multiple commands into a prepared statement");
+          }
           int[] oids = new int[count(msg, 4)];
           for (int i = 0; i < oids.length; i++) {
             oids[i] = msg.getInt();
           }
+          // the whole message is checked before anything is kept: a refused Parse must not
+          // replace the statement of that name, or a later Bind would run what it refused
+          checkEnd(msg);
+          reserve(statementBytes, name, text.length());
+          statements.put(name, withoutLeadingComments(text));
+          parameterCounts.put(name, QueryParser.parameterCount(statements.get(name)));
           parameterTypes.put(name, oids);
           describedTypes.remove(name);
           started(processor, text);
@@ -924,6 +934,18 @@ public final class PostgresServer implements AutoCloseable {
       List<String> parts = split(sql);
       if (parts.isEmpty()) {
         send('I', new Msg()); // EmptyQueryResponse
+      }
+      if (parts.size() > 1) {
+        // As PostgreSQL parses a Query whole: a grammar error in any statement runs none of them.
+        // Otherwise the statements before it would run and commit, and an injected
+        // "x'; UPDATE ...; '" would need no comment to hide the application's closing quote
+        for (String part : parts) {
+          if (QueryParser.unterminated(part)) {
+            throw new PgException.Argument(
+                "42601", "unterminated quoted string, quoted identifier or comment");
+          }
+          processor.checkGrammar(part);
+        }
       }
       // As PostgreSQL: the writes of one Query run in an implicit transaction, so a failure undoes
       // the ones before it (todo 009). Only a Query of writes alone: a read after a write in one
@@ -1551,6 +1573,17 @@ public final class PostgresServer implements AutoCloseable {
       Thread.sleep(millis);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * Fails unless the message has been read to its end, as PostgreSQL does. A zero byte inside a
+   * query ends readString early, and the rest would otherwise be dropped: "... WHERE name = 'bob'"
+   * NUL "AND false" would run without its last condition.
+   */
+  private static void checkEnd(ByteBuffer msg) {
+    if (msg.hasRemaining()) {
+      throw new PgException.Argument("08P01", "invalid message format");
     }
   }
 

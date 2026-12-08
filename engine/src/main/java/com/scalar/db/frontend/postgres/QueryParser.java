@@ -1017,7 +1017,12 @@ class QueryParser {
       }
       return j;
     }
-    if (c == '$' && (i == 0 || !Character.isLetterOrDigit(sql.charAt(i - 1)))) {
+    // a $ inside a name (foo_$x$y, a$b) continues it, as in PostgreSQL's lexer: no quote starts
+    if (c == '$'
+        && (i == 0
+            || !Character.isLetterOrDigit(sql.charAt(i - 1))
+                && sql.charAt(i - 1) != '_'
+                && sql.charAt(i - 1) != '$')) {
       int j = i + 1;
       while (j < n
           && (Character.isLetter(sql.charAt(j))
@@ -2033,6 +2038,78 @@ class QueryParser {
       end = beforeLast; // a quoted token ends with its quote, so this ; is a token of its own
     }
     return sql.substring(start, end);
+  }
+
+  // PostgreSQL commands JSQLParser cannot read, which the frontend does not support: refused as
+  // invalid when they run, as before checkGrammar, rather than taking the statements before them
+  // down with them. Others it does not support (DO, CALL, CREATE EXTENSION, ...) JSQLParser returns
+  // as unsupported statements, which pass the check the same way
+  private static final Set<String> UNPARSED_COMMANDS =
+      new HashSet<>(
+          Arrays.asList(
+              "LISTEN",
+              "NOTIFY",
+              "LOCK",
+              "COPY",
+              "CHECKPOINT",
+              "REINDEX",
+              "PREPARE",
+              "DECLARE",
+              "FETCH",
+              "MOVE",
+              "CLUSTER",
+              "SECURITY",
+              "IMPORT",
+              "LOAD",
+              "REASSIGN",
+              "REFRESH"));
+
+  /**
+   * Fails as planning {@code sql} would if its grammar is wrong, without planning it: a Query of
+   * several statements is checked whole before any runs, as PostgreSQL parses it. Every statement
+   * plan() hands to parseStatement is parsed here, on the same text, so this refuses exactly what
+   * the run would; the statements plan() matches itself first are left to fail when they run. The
+   * parse is cached, so the run that follows does not parse again.
+   */
+  void checkGrammar(String sql) {
+    String trimmed = trimStatement(sql);
+    // kept in step with the statements plan() takes before it calls parseStatement
+    if (UNPARSED_COMMANDS.contains(firstWord(trimmed))
+        || Dcl.matches(trimmed)
+        || CREATE_SCHEMA.matcher(trimmed).matches()
+        || EXPLAIN.matcher(trimmed).matches()
+        || VACUUM.matcher(trimmed).matches()
+        || ADVISORY_UNLOCK_ALL.matcher(trimmed).matches()
+        || FRONTEND_TABLES.matcher(trimmed).matches()
+        || COORDINATOR_TABLES.matcher(trimmed).matches()) {
+      return;
+    }
+    parseStatement(sql);
+  }
+
+  /**
+   * True when {@code sql} ends inside a string literal, quoted identifier, block comment or
+   * dollar-quoted string, which PostgreSQL refuses (42601) before running anything. A -- comment
+   * may run to the end. An unclosed quote takes in everything after it, so it is always the last
+   * statement of a Query that has one.
+   */
+  static boolean unterminated(String sql) {
+    int n = sql.length();
+    int i = 0;
+    while (i < n) {
+      int after = skipQuoted(sql, i);
+      if (after == i) {
+        i++;
+        continue;
+      }
+      // skipQuoted stops at the end of the text when the quote is not closed: with one more
+      // character after the text, a closed quote still ends where it did, an open one goes on
+      if (after == n && !sql.startsWith("--", i) && skipQuoted(sql + '\u0001', i) > n) {
+        return true;
+      }
+      i = after;
+    }
+    return false;
   }
 
   /**
