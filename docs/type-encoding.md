@@ -72,8 +72,10 @@ A negative scale is allowed: `NUMERIC(5,-2)` stores 12300 as 123. A `DECIMAL_TEX
 index column: ScalarDB would compare its text, not its number. Neither can a `JSON` or `JSONB` column, and
 conditions on one are evaluated in the frontend: jsonb compares by value (`1.0` equals `1.00`), json not at
 all. A `JSONB` value another client stored unnormalised still reads as that value. A `UUID` column can be a key: its
-canonical text sorts as PostgreSQL sorts uuids, by their bytes. One stored in another form (upper case, braces)
-reads as that uuid, but a lookup by key does not find it. A `TIMESTAMP` or
+canonical text sorts as PostgreSQL sorts uuids, by their bytes. A uuid another client stored in another form
+(upper case, braces) reads as that uuid, but conditions sent to ScalarDB (keys, indexes, `=`, `<>`, ranges)
+compare the stored text and miss it, while those the frontend evaluates find it: write uuids in the canonical
+form. A `TIMESTAMP` or
 `TIMESTAMPTZ` without a precision (or with more than 3) has no row: ScalarDB keeps milliseconds, so a value
 with a finer fraction is refused (`0A000`) instead of being rounded or cut. `VARCHAR` without a length is plain `TEXT`, with
 no row.

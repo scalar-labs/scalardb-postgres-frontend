@@ -5794,11 +5794,12 @@ class QueryParser {
           String name = columnName(c);
           LogicalPlan.Source s = scope.resolve(c);
           if (s.target != null) {
-            return isDeclaredNumeric(s.target, name);
+            return declaredName(s.target, name);
           }
           int i = s.derived == null ? -1 : s.columns.indexOf(name);
           int[] oids = s.derived == null ? new int[0] : s.derived.outputOids();
-          return i >= 0 && i < oids.length && oids[i] == 1700; // through a subquery or CTE
+          int oid = i >= 0 && i < oids.length ? oids[i] : 0; // through a subquery or CTE
+          return oid == 1700 ? "numeric" : oid == 2950 ? "uuid" : null;
         });
   }
 
@@ -5817,7 +5818,7 @@ class QueryParser {
   private static void checkTextAgainstNumber(@Nullable Expression where, Target t) {
     if (where != null) {
       checkTextAgainstNumber(
-          where, c -> checkedType(t, columnName(c)), c -> isDeclaredNumeric(t, columnName(c)));
+          where, c -> checkedType(t, columnName(c)), c -> declaredName(t, columnName(c)));
     }
   }
 
@@ -5922,24 +5923,40 @@ class QueryParser {
     return t.columns.type(name).isNumeric();
   }
 
+  /**
+   * The declared type a column compares as, where its stored type differs: numeric (stored as a
+   * bigint or text) or uuid (stored as text); else null.
+   */
+  @Nullable private static String declaredName(Target t, String name) {
+    if (!t.metadata.getColumnNames().contains(name)) {
+      return null;
+    }
+    ColumnType type = t.columns.type(name);
+    return type.isNumeric() ? "numeric" : type.kind == ColumnType.Kind.UUID ? "uuid" : null;
+  }
+
   private static void checkTextAgainstNumber(
       Expression e,
       java.util.function.Function<net.sf.jsqlparser.schema.Column, DataType> typeOf,
-      java.util.function.Predicate<net.sf.jsqlparser.schema.Column> numeric) {
+      java.util.function.Function<net.sf.jsqlparser.schema.Column, String> declared) {
     e.accept(
         new Walker() {
           @Override
           public <S> Void visit(LikeExpression like, S context) {
             Expression left = unwrap(like.getLeftExpression());
-            if (isTableColumn(left) && numeric.test((net.sf.jsqlparser.schema.Column) left)) {
-              // a numeric column has no LIKE in PostgreSQL; its text would match where it errs
+            String type =
+                isTableColumn(left) ? declared.apply((net.sf.jsqlparser.schema.Column) left) : null;
+            if (type != null) {
+              // a numeric or uuid column has no LIKE in PostgreSQL; its text would match
               String op =
                   like.getLikeKeyWord() == LikeExpression.KeyWord.ILIKE
                       ? like.isNot() ? "!~~*" : "~~*"
                       : like.isNot() ? "!~~" : "~~";
               throw new PgException.Argument(
                   "42883",
-                  "operator does not exist: numeric "
+                  "operator does not exist: "
+                      + type
+                      + " "
                       + op
                       + " "
                       + operandType(like.getRightExpression()));
@@ -5993,8 +6010,9 @@ class QueryParser {
             e = unwrap(e);
             if (isTableColumn(e)) {
               net.sf.jsqlparser.schema.Column c = (net.sf.jsqlparser.schema.Column) e;
-              if (numeric.test(c)) {
-                return "numeric";
+              String declaredType = declared.apply(c);
+              if (declaredType != null) {
+                return declaredType;
               }
               DataType type = typeOf.apply(c);
               return type == null ? "unknown" : Catalog.typeName(Catalog.typeOid(type));
@@ -6011,6 +6029,16 @@ class QueryParser {
             if (e instanceof net.sf.jsqlparser.expression.operators.arithmetic.Concat) {
               return "text";
             }
+            if (e instanceof Function) {
+              try {
+                int oid = inferOid(e, Collections.emptyList()); // upper(...) is text
+                if (oid == 25 || oid == 1043 || oid == 1042) {
+                  return Catalog.typeName(oid);
+                }
+              } catch (RuntimeException notInferred) {
+                // a function of columns this check cannot see: as unknown
+              }
+            }
             return "unknown"; // a literal or an untyped parameter
           }
 
@@ -6020,12 +6048,30 @@ class QueryParser {
               literal = ((SignedExpression) literal).getExpression();
             }
             boolean number = literal instanceof LongValue || literal instanceof DoubleValue;
-            if (!number || !isColumn(unwrap(column))) {
+            if (!isTableColumn(unwrap(column))) {
               return;
             }
             net.sf.jsqlparser.schema.Column c = (net.sf.jsqlparser.schema.Column) unwrap(column);
-            String name = columnName(c);
-            if (c.getTable() == null && (isBooleanLiteral(name) || isKeyword(name))) {
+            if ("uuid".equals(declared.apply(c))) {
+              // a quoted value is uuid input, but a number or a text value has no = with a uuid
+              String otherType =
+                  number
+                      ? literal instanceof LongValue ? "integer" : "numeric"
+                      : operandType(other);
+              if (number
+                  || otherType.equals("text")
+                  || otherType.equals("character varying")
+                  || otherType.equals("character")) {
+                throw new PgException.Argument(
+                    "42883",
+                    "operator does not exist: uuid "
+                        + (op.equals("IN") ? "=" : op)
+                        + " "
+                        + otherType);
+              }
+              return;
+            }
+            if (!number) {
               return;
             }
             DataType type = typeOf.apply(c);
@@ -8077,10 +8123,12 @@ class QueryParser {
           || !(like.getRightExpression() instanceof StringValue
               || like.getRightExpression() instanceof JdbcParameter)
           || (like.getEscape() != null && !(like.getEscape() instanceof StringValue))
-          || isDeclaredNumeric(t, columnName(like.getLeftExpression()))
+          || declaredName(t, columnName(like.getLeftExpression())) != null
           || t.columns.type(existing(t.metadata, columnName(like.getLeftExpression()))).kind
               == ColumnType.Kind.CHAR) {
-        return null; // a char is stored unpadded, and LIKE sees it padded: in memory
+        // a char is stored unpadded, and LIKE sees it padded: in memory; numeric and uuid have
+        // no LIKE, which evaluating refuses (42883)
+        return null;
       }
       Column<?> column =
           valueColumn(t, columnName(like.getLeftExpression()), like.getRightExpression(), row, ctx);
