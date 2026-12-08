@@ -2008,7 +2008,7 @@ public final class PostgresServer implements AutoCloseable {
             : new String(value, StandardCharsets.UTF_8);
       case 114:
         return new String(value, StandardCharsets.UTF_8);
-      case 2950: // uuid: 16 raw bytes, kept as its text form (a uuid column is TEXT here)
+      case 2950: // uuid: 16 raw bytes, kept as its text form (as a uuid column stores it)
         {
           if (value.length != 16) {
             throw new IllegalArgumentException("Invalid binary uuid length: " + value.length);

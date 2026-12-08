@@ -697,7 +697,7 @@ final class Catalog {
     type(30, "oidvector", "oidvector"); // pg_index.indclass and indcollation
     type(26, "oid", "oid");
     type(18, "char", "\"char\""); // the one-byte codes of catalog columns: relkind, typtype
-    type(2950, "uuid", "uuid"); // uuid values; a uuid column is stored as TEXT
+    type(2950, "uuid", "uuid"); // a uuid column is stored as its text (ColumnType.Kind.UUID)
     // the OID aliases a cast like 'items'::regclass gives, printed as the object's name
     type(24, "regproc", "regproc");
     type(2205, "regclass", "regclass");

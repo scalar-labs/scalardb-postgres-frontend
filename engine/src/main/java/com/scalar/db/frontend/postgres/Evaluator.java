@@ -3096,6 +3096,32 @@ final class Evaluator {
     return sb;
   }
 
+  /**
+   * A uuid's canonical text (lower case, hyphenated), read as PostgreSQL's uuid_in reads it: 32 hex
+   * digits, optionally in braces, with a hyphen allowed after any group of four; nothing around it.
+   */
+  static String uuid(String s) {
+    StringBuilder hex = new StringBuilder(32);
+    int i = s.startsWith("{") ? 1 : 0;
+    for (int digits = 0; digits < 32; digits++) {
+      if (i >= s.length() || "0123456789abcdefABCDEF".indexOf(s.charAt(i)) < 0) {
+        throw invalidUuid(s);
+      }
+      hex.append(Character.toLowerCase(s.charAt(i++)));
+      if (digits % 4 == 3 && digits < 31 && i < s.length() && s.charAt(i) == '-') {
+        i++;
+      }
+    }
+    if (s.startsWith("{") ? !s.substring(i).equals("}") : i != s.length()) {
+      throw invalidUuid(s);
+    }
+    return hex.insert(20, '-').insert(16, '-').insert(12, '-').insert(8, '-').toString();
+  }
+
+  private static PgException.Argument invalidUuid(String s) {
+    return new PgException.Argument("22P02", "invalid input syntax for type uuid: \"" + s + "\"");
+  }
+
   static String hex(byte[] bytes) {
     return java.util.HexFormat.of().formatHex(bytes);
   }
@@ -4202,7 +4228,7 @@ final class Evaluator {
         return v instanceof Interval ? v : Interval.parse(s);
       }
       if (t.equals("uuid")) {
-        return java.util.UUID.fromString(s.trim()).toString();
+        return uuid(s);
       }
       if (t.equals("json") || t.equals("jsonb")) {
         boolean binary = t.equals("jsonb");
