@@ -23,7 +23,7 @@ Results are from the runs on 2026-11-10 against 9d61fe0; each script prints `ok`
 | Sequelize | 6.37.8 | Default (`SERIAL`) fails. Declare `primaryKey: true` and supply the id. | `sync({ force: true })`, `describeTable`, `showIndex`, `showAllTables` | |
 | ActiveRecord | 7.2.4 | Default (`bigserial`) fails. Use `id: :integer` and supply the id. | `create_table`, `drop_table`, `columns`, `indexes`, `primary_key` | Default timestamps fail; declare `precision: 3`. |
 | Spring Data JDBC | 3.5.5 | `save` with a null id fails. Insert with `JdbcAggregateTemplate.insert` and an assigned id, as `save` with an id updates. | not used (DDL by hand) | |
-| Spring Data JPA (Hibernate) | 3.5.5 (6.6.33) | `IDENTITY` and `SEQUENCE` (the default) fail. Assign the id, or use `GenerationType.UUID`. | `ddl-auto=update` creates tables | A `uuid` column is reported as `text`, so each start re-issues an `ALTER` that fails and is logged. |
+| Spring Data JPA (Hibernate) | 3.5.5 (6.6.33) | `IDENTITY` and `SEQUENCE` (the default) fail. Assign the id, or use `GenerationType.UUID`. | `ddl-auto=update` creates tables | A `uuid` column created by a frontend before #34 is reported as `text`, so each start re-issues an `ALTER` that fails and is logged; tables created since report `uuid`. |
 | MyBatis | 3.5.19 | You write the INSERT. `useGeneratedKeys` works when the id is supplied. | not used (DDL by hand) | |
 
 ## Limits every stack hits
@@ -107,3 +107,7 @@ unless declared `precision: 3`; the October notes had all ActiveRecord steps pas
 stored and reported as `text`. A `SEQUENCE` id failed with `0A000` on `nextval`, HikariCP closed the
 connection, and the rollback after it failed with "Connection is closed". `DB-CORE-10106` arrives with
 SQLSTATE `42601`, so psycopg raises it as a `SyntaxError`.
+
+2026-12-10. With #34, a `uuid` column keeps its type: Hibernate's `ddl-auto=update` no longer re-issues
+`ALTER COLUMN id SET DATA TYPE uuid` for a new table (rerun against 9bfe9be; the same 34 steps ok and 6 FAIL
+as before the change, which still re-issued it on the second start).
