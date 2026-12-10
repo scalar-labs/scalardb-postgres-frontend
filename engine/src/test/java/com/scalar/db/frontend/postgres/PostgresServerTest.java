@@ -1626,7 +1626,12 @@ public class PostgresServerTest {
       // statements the frontend answers without its parser, left open
       "UPDATE t SET name = 'y' WHERE id = 1; SHOW '",
       "UPDATE t SET name = 'y' WHERE id = 1; SET application_name = 'abc",
-      "UPDATE t SET name = 'y' WHERE id = 1; SET application_name = $q$abc"
+      "UPDATE t SET name = 'y' WHERE id = 1; SET application_name = $q$abc",
+      // an unclosed comment after the last statement, hiding the rest of the application's SQL:
+      // a part that is only a comment is no statement, so the whole string is checked
+      "SELECT id FROM t WHERE name = 'x'; DELETE FROM t; /*",
+      "UPDATE t SET name = 'y' WHERE id = 1; /*",
+      "UPDATE t SET name = 'y' WHERE id = 1 /* never closed"
     };
     try (java.net.Socket socket = new java.net.Socket("localhost", server.getPort());
         java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
@@ -1735,6 +1740,87 @@ public class PostgresServerTest {
       // one statement with a final semicolon, or a semicolon in a string, is still one
       parse(out, "", "SELECT ';' FROM t;");
       assertThat(readUntil(in, 'Z')).isEmpty();
+    }
+    verify(manager, never()).mutate(any());
+    verify(transaction, never()).mutate(any());
+  }
+
+  @Test
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "UNENCRYPTED_SOCKET",
+      justification = "A test speaking the plaintext protocol to a local server")
+  public void protocol_TrailingBytesInAnyMessage_ShouldBeRefused() throws Exception {
+    try (java.net.Socket socket = new java.net.Socket("localhost", server.getPort());
+        java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
+        java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream())) {
+      socket.setSoTimeout(5000);
+      startup(out);
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      parse(out, "s", "SELECT id FROM t WHERE id = 2");
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      // Bind, Describe, Execute and Close, each with a byte after its last field: 08P01, as
+      // PostgreSQL refuses them, instead of the message running as if it ended earlier
+      byte[][] messages = {
+        withExtraByte(
+            'B', "p\0s\0".getBytes(StandardCharsets.UTF_8), new byte[] {0, 0, 0, 0, 0, 0}),
+        withExtraByte('D', "Ss\0".getBytes(StandardCharsets.UTF_8), new byte[0]),
+        withExtraByte('E', "p\0".getBytes(StandardCharsets.UTF_8), new byte[] {0, 0, 0, 0}),
+        withExtraByte('C', "Ss\0".getBytes(StandardCharsets.UTF_8), new byte[0]),
+      };
+      for (byte[] message : messages) {
+        out.write(message);
+        out.writeByte('S');
+        out.writeInt(4);
+        out.flush();
+        assertThat(readUntil(in, 'Z')).as(String.valueOf((char) message[0])).isEqualTo("08P01");
+        assertThat(readUntil(in, 'Z')).isEmpty(); // ReadyForQuery: the session goes on
+      }
+      // the refused Close left "s" in place
+      bind(out, "p");
+      execute(out, "p", 0);
+      out.writeByte('S');
+      out.writeInt(4);
+      out.flush();
+      assertThat(readUntil(in, 'Z')).isEmpty();
+    }
+    verify(manager, never()).mutate(any());
+  }
+
+  /** A message of {@code type}: its fields, then one byte too many. */
+  private static byte[] withExtraByte(char type, byte[] head, byte[] tail) {
+    java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1 + 4 + head.length + tail.length + 1);
+    b.put((byte) type).putInt(4 + head.length + tail.length + 1).put(head).put(tail).put((byte) 7);
+    return b.array();
+  }
+
+  @Test
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "UNENCRYPTED_SOCKET",
+      justification = "A test speaking the plaintext protocol to a local server")
+  public void protocol_RefusedParseOfTheUnnamedStatement_ShouldLeaveNoneToRun() throws Exception {
+    try (java.net.Socket socket = new java.net.Socket("localhost", server.getPort());
+        java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
+        java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream())) {
+      socket.setSoTimeout(5000);
+      startup(out);
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      parse(out, "", "UPDATE t SET name = 'y' WHERE id = 1");
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      parse(out, "", "SELECT 1; SELECT 2");
+      assertThat(readUntil(in, 'Z')).isEqualTo("42601");
+      assertThat(readUntil(in, 'Z')).isEmpty();
+      // as PostgreSQL: the Parse dropped the unnamed statement before it was refused, so the
+      // UPDATE prepared before it does not run
+      byte[] names = "\0\0".getBytes(StandardCharsets.UTF_8);
+      out.writeByte('B');
+      out.writeInt(4 + names.length + 6);
+      out.write(names);
+      out.write(new byte[] {0, 0, 0, 0, 0, 0});
+      execute(out, "", 0);
+      out.writeByte('S');
+      out.writeInt(4);
+      out.flush();
+      assertThat(readUntil(in, 'Z')).isEqualTo("26000");
     }
     verify(manager, never()).mutate(any());
     verify(transaction, never()).mutate(any());

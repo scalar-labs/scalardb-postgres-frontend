@@ -1544,15 +1544,6 @@ public class QueryProcessor {
     }
   }
 
-  /**
-   * Plans a statement without executing it and returns its output columns.
-   *
-   * @param sql a SQL statement
-   * @return the output column names mapped to their type where known from table metadata (null for
-   *     computed columns); empty for statements that return no rows
-   * @throws IllegalArgumentException if the SQL is invalid or unsupported
-   * @throws ExecutionException if the table metadata cannot be retrieved
-   */
   // The statements open() answers itself, without the parser: kept in step with its switch.
   // DEALLOCATE is the server's (PostgresServer#run)
   private static final java.util.Set<String> OWN_STATEMENTS =
@@ -1584,6 +1575,15 @@ public class QueryProcessor {
     }
   }
 
+  /**
+   * Plans a statement without executing it and returns its output columns.
+   *
+   * @param sql a SQL statement
+   * @return the output column names mapped to their type where known from table metadata (null for
+   *     computed columns); empty for statements that return no rows
+   * @throws IllegalArgumentException if the SQL is invalid or unsupported
+   * @throws ExecutionException if the table metadata cannot be retrieved
+   */
   public Map<String, DataType> describe(String sql) throws ExecutionException {
     return describe(sql, Collections.emptyList());
   }
