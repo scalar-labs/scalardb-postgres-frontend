@@ -847,6 +847,11 @@ public final class PostgresServer implements AutoCloseable {
           break;
         case 'P':
           String name = readString(msg);
+          if (name.isEmpty()) {
+            // as PostgreSQL: a Parse of the unnamed statement drops it first, so a refused one
+            // leaves none for a later Bind to run, not the one before it
+            forget("");
+          }
           if (statements.size() >= MAX_PREPARED && !statements.containsKey(name)) {
             throw new PgException.Argument(
                 "53000", "too many prepared statements: close some (at most " + MAX_PREPARED + ")");
@@ -884,6 +889,7 @@ public final class PostgresServer implements AutoCloseable {
         case 'C':
           char kind = (char) msg.get();
           String closing = readString(msg);
+          checkEnd(msg);
           if (kind == 'S') {
             forget(closing);
           } else {
@@ -935,15 +941,17 @@ public final class PostgresServer implements AutoCloseable {
       if (parts.isEmpty()) {
         send('I', new Msg()); // EmptyQueryResponse
       }
+      // The whole string, as split drops a part that is only a comment: "...; DELETE ...; /*"
+      // would otherwise run both statements, the comment hiding the rest of the application's SQL
+      if (QueryParser.unterminated(sql)) {
+        throw new PgException.Argument(
+            "42601", "unterminated quoted string, quoted identifier or comment");
+      }
       if (parts.size() > 1) {
         // As PostgreSQL parses a Query whole: a grammar error in any statement runs none of them.
         // Otherwise the statements before it would run and commit, and an injected
         // "x'; UPDATE ...; '" would need no comment to hide the application's closing quote
         for (String part : parts) {
-          if (QueryParser.unterminated(part)) {
-            throw new PgException.Argument(
-                "42601", "unterminated quoted string, quoted identifier or comment");
-          }
           processor.checkGrammar(part);
         }
       }
@@ -1174,7 +1182,7 @@ public final class PostgresServer implements AutoCloseable {
       String statement = readString(msg);
       String sql = statements.get(statement);
       if (sql == null) {
-        throw new IllegalArgumentException("Unknown prepared statement");
+        throw noStatement(statement);
       }
       int[] oids = parameterTypes.getOrDefault(statement, new int[0]);
       short[] formats = new short[count(msg, 2)];
@@ -1217,6 +1225,7 @@ public final class PostgresServer implements AutoCloseable {
       for (int i = 0; i < resultFormats.length; i++) {
         resultFormats[i] = msg.getShort();
       }
+      checkEnd(msg);
       List<Object> values = new ArrayList<>();
       for (int i = 0; i < params.size(); i++) {
         values.add(typed(params.get(i), i < oids.length ? oids[i] : 0));
@@ -1241,12 +1250,13 @@ public final class PostgresServer implements AutoCloseable {
     private void describe(QueryProcessor processor, ByteBuffer msg) throws Exception {
       char kind = (char) msg.get();
       String name = readString(msg);
+      checkEnd(msg);
       Map<String, DataType> columns;
       short[] formats = new short[0];
       if (kind == 'S') {
         String sql = statements.get(name);
         if (sql == null) {
-          throw new IllegalArgumentException("Unknown prepared statement");
+          throw noStatement(name);
         }
         if (isDeallocate(sql)) {
           send('t', new Msg().i16(0)); // ParameterDescription: none
@@ -1287,7 +1297,8 @@ public final class PostgresServer implements AutoCloseable {
       } else {
         Portal portal = portals.get(name);
         if (portal == null) {
-          throw new IllegalArgumentException("Unknown portal");
+          throw new PgException.Argument(
+              "34000", "portal \"" + name + "\" does not exist"); // as PostgreSQL, "" too
         }
         columns =
             portal.sql.trim().isEmpty() || isDeallocate(portal.sql)
@@ -1307,11 +1318,14 @@ public final class PostgresServer implements AutoCloseable {
     }
 
     private void execute(QueryProcessor processor, ByteBuffer msg) throws Exception {
-      Portal portal = portals.get(readString(msg));
-      if (portal == null) {
-        throw new IllegalArgumentException("Unknown portal");
-      }
+      String name = readString(msg);
       int maxRows = msg.getInt();
+      checkEnd(msg);
+      Portal portal = portals.get(name);
+      if (portal == null) {
+        throw new PgException.Argument(
+            "34000", "portal \"" + name + "\" does not exist"); // as PostgreSQL, "" too
+      }
       QueryProcessor.Rows suspended = portal.rows;
       if (suspended != null) {
         // A suspended portal: the next rows of the same run
@@ -1576,10 +1590,19 @@ public final class PostgresServer implements AutoCloseable {
     }
   }
 
+  /** As PostgreSQL reports a Bind or Describe of a statement that is not there. */
+  private static PgException.Argument noStatement(String name) {
+    return new PgException.Argument(
+        "26000",
+        name.isEmpty()
+            ? "unnamed prepared statement does not exist"
+            : "prepared statement \"" + name + "\" does not exist");
+  }
+
   /**
-   * Fails unless the message has been read to its end, as PostgreSQL does. A zero byte inside a
-   * query ends readString early, and the rest would otherwise be dropped: "... WHERE name = 'bob'"
-   * NUL "AND false" would run without its last condition.
+   * Fails unless the message has been read to its end, as PostgreSQL does for every message. A zero
+   * byte inside a query or a name ends readString early, and the rest would otherwise be dropped:
+   * "... WHERE name = 'bob'" NUL "AND false" would run without its last condition.
    */
   private static void checkEnd(ByteBuffer msg) {
     if (msg.hasRemaining()) {

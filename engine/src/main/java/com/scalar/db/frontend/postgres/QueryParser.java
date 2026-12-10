@@ -2073,6 +2073,9 @@ class QueryParser {
    * plan() hands to parseStatement is parsed here, on the same text, so this refuses exactly what
    * the run would; the statements plan() matches itself first are left to fail when they run. The
    * parse is cached, so the run that follows does not parse again.
+   *
+   * <p>ponytail: the cache holds 256 parses, so a Query of more statements than that parses each
+   * twice; keep this check's Statements for the run if such scripts get slow.
    */
   void checkGrammar(String sql) {
     String trimmed = trimStatement(sql);
