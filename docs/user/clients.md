@@ -37,7 +37,7 @@ updating, deleting and running a transaction.
 | pgx v5 (Go) | Works, with parameters and results in binary format. |
 | pg and ActiveRecord 7 (Ruby) | Works, with primary keys that the application supplies and timestamps declared with `precision: 3`. See [Timestamps](#timestamps). |
 | Npgsql (.NET) | Works, including prepared statements on pooled connections. |
-| Entity Framework Core 10 (.NET) | Works, with `Guid` primary keys, which EF Core generates, or keys that the application supplies, and timestamps declared with `HasPrecision(3)`. See [Timestamps](#timestamps) and [Reading rows that the transaction wrote](#reading-rows-that-the-transaction-wrote). |
+| Entity Framework Core 10 (.NET) | Works, with `Guid` primary keys, which EF Core generates, or keys that the application supplies, and timestamps declared with `HasPrecision(3)`. `ExecuteUpdate` and `ExecuteDelete` with a filter on anything but the key fail while the key column's name isn't lower case, which EF Core's default naming (`"Id"`) makes it (#45); map the key to a lower-case name, such as with `HasColumnName("id")`. See [Timestamps](#timestamps) and [Reading rows that the transaction wrote](#reading-rows-that-the-transaction-wrote). |
 | Spring Data JDBC, Spring Data JPA (Hibernate 6) and MyBatis 3 (Java) | Work, with primary keys that the application supplies, such as `@GeneratedValue(strategy = GenerationType.UUID)`. Hibernate's `ddl-auto=update` creates tables. See [Reading rows that the transaction wrote](#reading-rows-that-the-transaction-wrote). |
 | Prisma 6 | `prisma db pull` reads the schema. |
 | DBeaver 26 | Browses tables, columns, keys and indexes, and edits rows in the data grid. |

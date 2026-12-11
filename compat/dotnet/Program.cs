@@ -162,8 +162,10 @@ await Step("auto-prepared, then pooled reuse", async () =>
 await Step("pooled reuse clears SET", async () =>
 {
     await using var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { MaxPoolSize = 1 }.ConnectionString);
+    int pid;
     await using (var c = await ds.OpenConnectionAsync())
     {
+        pid = c.ProcessID;
         await Exec(c, "SET application_name = 'cs_compat'");
         await using var cmd = new NpgsqlCommand("SELECT 1", c);
         await cmd.PrepareAsync();
@@ -173,7 +175,9 @@ await Step("pooled reuse clears SET", async () =>
     {
         var v = (string?)await Scalar(c, "SHOW application_name");
         if (v == "cs_compat") throw new Exception("the setting carried over to the next user");
-        return $"application_name '{v}'";
+        // A replaced connection would have a clean setting without showing that the reset cleared it.
+        if (c.ProcessID != pid) throw new Exception("the connection was replaced");
+        return $"application_name '{v}' on the same connection";
     }
 });
 
@@ -221,13 +225,16 @@ await Step("ef update", async () =>
     await db.SaveChangesAsync();
     return await db.Widgets.Where(x => x.Id == g1).Select(x => x.Price).SingleAsync();
 });
-// Fails while #45 is open: the default naming quotes the key column as "Id".
-await Step("ef ExecuteUpdate / ExecuteDelete", async () =>
+// These two fail while #45 is open: the default naming quotes the key column as "Id".
+await Step("ef ExecuteUpdate", async () =>
 {
     await using var db = new CompatContext(options);
-    var u = await db.Widgets.Where(w => w.Name == "b").ExecuteUpdateAsync(s => s.SetProperty(w => w.Active, true));
-    var d = await db.Widgets.Where(w => w.Name == "b").ExecuteDeleteAsync();
-    return $"{u} {d}";
+    return await db.Widgets.Where(w => w.Name == "b").ExecuteUpdateAsync(s => s.SetProperty(w => w.Active, true));
+});
+await Step("ef ExecuteDelete", async () =>
+{
+    await using var db = new CompatContext(options);
+    return await db.Widgets.Where(w => w.Name == "b").ExecuteDeleteAsync();
 });
 await Step("ef transaction", async () =>
 {
@@ -270,7 +277,8 @@ await Step("ef default id (identity)", async () =>
 await Step("ef default-precision timestamp", async () =>
 {
     await using var db = new CompatContext(options);
-    db.Events.Add(new Event { At = DateTime.UtcNow });
+    // A fixed value with a fraction finer than a millisecond, so the result doesn't depend on the clock.
+    db.Events.Add(new Event { At = t0.AddTicks(1_234_567) });
     return await db.SaveChangesAsync();
 });
 

@@ -78,7 +78,7 @@ gem install pg activerecord && ruby ruby/test_rb.rb
 The steps that fail on purpose, to show a limit: SQLAlchemy `create_all + insert`, Sequelize
 `transaction` and EF Core `transaction: insert, then query` (DB-CORE-10106), each ORM's default-id step,
 ActiveRecord's and EF Core's default-precision timestamps, and the Java steps named after a limit. EF Core's
-`ExecuteUpdate / ExecuteDelete` fails because of #45.
+`ExecuteUpdate` and `ExecuteDelete` fail because of #45.
 
 ## Findings log
 
