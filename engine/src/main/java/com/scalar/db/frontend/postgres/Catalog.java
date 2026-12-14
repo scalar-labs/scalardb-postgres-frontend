@@ -2326,7 +2326,13 @@ final class Catalog {
     }
     Map<String, Boolean> grantees = acls != Acls.NONE ? grantees() : Collections.emptyMap();
     long oid = FIRST_USER_OID;
-    for (String namespace : new TreeSet<>(admin.getNamespaceNames())) {
+    Set<String> namespaces = new TreeSet<>(admin.getNamespaceNames());
+    if (!namespaces.contains(database) && admin.namespaceExists(database)) {
+      // ScalarDB 3.x's JDBC admin lists only namespaces that have tables: the connected one, which
+      // tools such as Flyway look for in pg_namespace, is there before its first table (#48)
+      namespaces.add(database);
+    }
+    for (String namespace : namespaces) {
       if (namespace.equals("scalardb")
           || namespace.equals("coordinator")
           || namespace.equals(TypeStore.NAMESPACE)) {

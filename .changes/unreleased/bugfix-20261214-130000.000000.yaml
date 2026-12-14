@@ -1,0 +1,3 @@
+kind: bugfix
+body: 'The connected database''s namespace is listed in `pg_namespace` and `information_schema.schemata` as `public` before it has any table. On ScalarDB 3.x with JDBC storage, a namespace without tables was missing, so Flyway concluded that its schema did not exist and failed to create it with `DB-CORE-10050: The namespace already exists`. Other namespaces without tables are still not listed on ScalarDB 3.x, which does not report them. ([#48](https://github.com/scalar-labs/scalardb-postgres-frontend/issues/48))'
+time: 2026-12-14T13:00:00.000000+09:00
