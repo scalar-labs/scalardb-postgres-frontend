@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1803,6 +1804,27 @@ public class QueryParserTest {
     assertThatThrownBy(
             () -> parser.parse("CREATE TABLE s (id int PRIMARY KEY) WITH (encrypted = 'id')"))
         .hasMessage("key column \"id\" cannot be encrypted");
+  }
+
+  @Test
+  public void parse_CreateSchemaThatExists_ShouldFailWith42P06() throws Exception {
+    doThrow(new IllegalArgumentException("DB-CORE-10050: The namespace already exists"))
+        .when(admin)
+        .createNamespace(NS, false);
+    // a refusal of an existing namespace that is not "already exists", such as Cluster's
+    // privilege check, is passed on as it was
+    doThrow(new IllegalArgumentException("DB-AUTH-10000: permission denied"))
+        .when(admin)
+        .createNamespace("other", false);
+    when(admin.namespaceExists(any())).thenReturn(true);
+
+    assertThatThrownBy(() -> parser.parse("CREATE SCHEMA public").getDdl().run())
+        .isInstanceOf(PgException.Argument.class)
+        .hasMessage("schema \"public\" already exists")
+        .satisfies(e -> assertThat(((PgException) e).sqlState()).isEqualTo("42P06"));
+    assertThatThrownBy(() -> parser.parse("CREATE SCHEMA other").getDdl().run())
+        .hasMessage("DB-AUTH-10000: permission denied")
+        .isNotInstanceOf(PgException.class);
   }
 
   @Test

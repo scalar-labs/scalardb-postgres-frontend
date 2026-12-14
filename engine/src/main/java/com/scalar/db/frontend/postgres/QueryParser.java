@@ -2169,7 +2169,21 @@ class QueryParser {
     if (schema.matches()) {
       boolean ifNotExists = schema.group(1) != null;
       String name = userNamespace(checkedName(namespace(schema.group(2)), false));
-      return Plan.ddl(() -> admin.createNamespace(name, ifNotExists), "CREATE SCHEMA");
+      return Plan.ddl(
+          () -> {
+            try {
+              admin.createNamespace(name, ifNotExists);
+            } catch (IllegalArgumentException e) {
+              // ScalarDB refuses an existing namespace as an argument error, which would be 42601;
+              // only that refusal, so a privilege or reserved-namespace one keeps its own error
+              if (String.valueOf(e.getMessage()).contains("DB-CORE-10050")) {
+                throw new PgException.Argument(
+                    "42P06", "schema \"" + catalog.schemaName(name) + "\" already exists");
+              }
+              throw e;
+            }
+          },
+          "CREATE SCHEMA");
     }
     Matcher explain = EXPLAIN.matcher(trimmed);
     if (explain.matches()) {
