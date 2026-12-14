@@ -3630,6 +3630,53 @@ public class QueryParserTest {
   }
 
   @Test
+  public void execute_LookupJoinOnRepeatedKeys_ShouldReadEachRecordOncePerBatch() throws Exception {
+    // 40 outer rows joined to only 4 records of a table keyed by one column (many suppliers to
+    // one nation): each batch reads the 4 records once, and every outer row still gets its row
+    TableMetadata k =
+        TableMetadata.newBuilder()
+            .addColumn("id", DataType.BIGINT)
+            .addColumn("label", DataType.TEXT)
+            .addPartitionKey("id")
+            .build();
+    when(admin.getTableMetadata(NS, "k")).thenReturn(k);
+    List<Result> rows = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      rows.add(map(1, i % 4 + 1, "n" + i, 1.0 * i, true));
+    }
+    when(transaction.scan(any())).thenReturn(rows);
+    when(transaction.get(any()))
+        .thenAnswer(
+            invocation -> {
+              long id = invocation.<Get>getArgument(0).getPartitionKey().getBigIntValue(0);
+              Map<String, Column<?>> columns = new LinkedHashMap<>();
+              columns.put("id", BigIntColumn.of("id", id));
+              columns.put("label", TextColumn.of("label", "k" + id));
+              return java.util.Optional.of(new ResultImpl(columns, k));
+            });
+
+    List<Map<String, Object>> out =
+        parser
+            .parse("SELECT a.name, b.label FROM t a JOIN k b ON b.id = a.seq WHERE a.id = 1")
+            .execute(transaction);
+
+    assertThat(out).hasSize(40);
+    for (int i = 0; i < 40; i++) {
+      assertThat(out.get(i))
+          .containsEntry("name", "n" + i)
+          .containsEntry("label", "k" + (i % 4 + 1));
+    }
+    @SuppressWarnings("unchecked")
+    org.mockito.ArgumentCaptor<List<Operation>> batches =
+        org.mockito.ArgumentCaptor.forClass(List.class);
+    verify(transaction, times(2)).batch(batches.capture());
+    for (List<Operation> batch : batches.getAllValues()) {
+      assertThat(batch).hasSize(4).doesNotHaveDuplicates();
+    }
+    verify(transaction, times(8)).get(any());
+  }
+
+  @Test
   public void parse_KeywordColumns_ShouldEvaluateToSessionValues() throws Exception {
     // pgjdbc's metadata queries start with SELECT current_catalog
     assertThat(parser.parse("SELECT current_catalog AS c, current_user AS u").execute(transaction))
