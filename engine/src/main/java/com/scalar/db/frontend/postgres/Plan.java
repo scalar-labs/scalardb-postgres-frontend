@@ -1232,13 +1232,17 @@ final class Plan {
       int i = gets.get(0);
       results[i] = reader().rows(operations.get(i), s.shape());
     } else if (!gets.isEmpty()) {
-      List<Operation> batch = new ArrayList<>();
-      for (int i : gets) {
-        batch.add(operations.get(i));
-      }
-      List<List<Result>> read = reader().readAll(batch);
+      // Each distinct Get once: rows joined to the same record (many suppliers to one nation)
+      // share its read, as one statement sees one snapshot of it
+      Map<Operation, Integer> batch = new LinkedHashMap<>();
+      int[] slots = new int[gets.size()];
       for (int k = 0; k < gets.size(); k++) {
-        results[gets.get(k)] = rowsOf(s.shape(), reader().columnMap(batch.get(k)), read.get(k));
+        slots[k] = batch.computeIfAbsent(operations.get(gets.get(k)), o -> batch.size());
+      }
+      List<List<Result>> read = reader().readAll(new ArrayList<>(batch.keySet()));
+      for (int k = 0; k < gets.size(); k++) {
+        Operation operation = operations.get(gets.get(k));
+        results[gets.get(k)] = rowsOf(s.shape(), reader().columnMap(operation), read.get(slots[k]));
       }
     }
     return Arrays.asList(results);
