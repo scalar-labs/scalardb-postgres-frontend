@@ -2626,7 +2626,7 @@ class QueryParser {
    * keys, unless {@code WITH (partition_key = 'a, b', clustering_key = 'c DESC, d')} says
    * otherwise. {@code WITH (encrypted = 'e, f')} encrypts those columns in ScalarDB Cluster.
    */
-  private Plan createTable(CreateTable create) {
+  private Plan createTable(CreateTable create) throws ExecutionException {
     if (create.getCreateOptionsStrings() != null
         && String.join(" ", create.getCreateOptionsStrings())
             .toUpperCase(Locale.ROOT)
@@ -2638,6 +2638,16 @@ class QueryParser {
     String name = checkedName(unquote(create.getTable().getName()), false);
     if (create.getTable().getSchemaName() == null && views.containsKey(name)) {
       throw new PgException.Argument("42P07", "relation \"" + name + "\" already exists");
+    }
+    if (create.isIfNotExists() && admin.tableExists(namespace, name)) {
+      // as PostgreSQL: an existing table skips the statement before its definition is checked, so
+      // a startup script that re-runs it keeps working whatever the checks below now refuse
+      // still refused without CREATE on the schema (42501), as PostgreSQL and Cluster's admin do
+      Plan skip =
+          Plan.ddl(
+              () -> checkPrivilege(namespace, name, AuthAdmin.Privilege.CREATE), "CREATE TABLE");
+      skip.notices.add("relation \"" + name + "\" already exists, skipping");
+      return skip;
     }
     if (create.getColumnDefinitions() == null) {
       throw new PgException.Argument(
