@@ -2614,6 +2614,13 @@ class QueryParser {
     throw new IllegalArgumentException("no schema has been selected to create in");
   }
 
+  /** A key option's column list, {@code 'a, b'}; a blank one, {@code ''}, is none. */
+  private static List<String> keyOption(String value) {
+    return value.trim().isEmpty()
+        ? Collections.emptyList()
+        : Arrays.asList(value.trim().split("\\s*,\\s*", -1));
+  }
+
   /**
    * CREATE TABLE: the first PRIMARY KEY column is the partition key and the rest are clustering
    * keys, unless {@code WITH (partition_key = 'a, b', clustering_key = 'c DESC, d')} says
@@ -2718,16 +2725,17 @@ class QueryParser {
     }
     List<String> partitionKey =
         options.containsKey("partition_key")
-            ? Arrays.asList(options.get("partition_key").split("\\s*,\\s*", -1))
+            ? keyOption(options.get("partition_key"))
             : primaryKey.isEmpty()
                 ? Collections.<String>emptyList()
                 : Collections.singletonList(primaryKey.get(0));
+    // without clustering_key, the primary key columns the partition key leaves out (#50)
     List<String> clusteringKey =
         options.containsKey("clustering_key")
-            ? Arrays.asList(options.get("clustering_key").split("\\s*,\\s*", -1))
-            : primaryKey.isEmpty()
-                ? Collections.<String>emptyList()
-                : primaryKey.subList(1, primaryKey.size());
+            ? keyOption(options.get("clustering_key"))
+            : primaryKey.stream()
+                .filter(c -> !partitionKey.contains(c))
+                .collect(java.util.stream.Collectors.toList());
     if (partitionKey.isEmpty()) {
       throw new IllegalArgumentException(
           "CREATE TABLE needs a PRIMARY KEY or WITH (partition_key = '...'): " + create);
@@ -2749,6 +2757,22 @@ class QueryParser {
           .checkKeyable(parts[0], maxScaledPrecision);
       boolean desc = parts.length > 1 && parts[1].equalsIgnoreCase("DESC");
       builder.addClusteringKey(parts[0], desc ? Scan.Ordering.Order.DESC : Scan.Ordering.Order.ASC);
+    }
+    // the ScalarDB key is what makes a row unique: it must be PRIMARY KEY's columns, in any order,
+    // each once, or rows that PRIMARY KEY tells apart would share a key
+    List<String> key = new ArrayList<>(partitionKey);
+    clusteringKey.forEach(spec -> key.add(spec.trim().split("\\s+", -1)[0]));
+    if (new HashSet<>(key).size() != key.size()
+        || !primaryKey.isEmpty() && !new HashSet<>(key).equals(new HashSet<>(primaryKey))) {
+      throw new PgException.Argument(
+          "42P16", // invalid_table_definition
+          "partition_key and clustering_key must name "
+              + (primaryKey.isEmpty()
+                  ? "each column once"
+                  : "the PRIMARY KEY columns (" + String.join(", ", primaryKey) + "), each once")
+              + ": got ("
+              + String.join(", ", key)
+              + ")");
     }
     TableMetadata metadata = builder.build();
     List<String> stored = new ArrayList<>(metadata.getPartitionKeyNames());

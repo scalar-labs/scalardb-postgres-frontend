@@ -1906,6 +1906,77 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CreateTableWithPartitionKey_ShouldTakeTheRestOfThePrimaryKeyAsClusteringKey()
+      throws Exception {
+    // {table, its key declaration, partition key, clustering key}: without clustering_key, the
+    // primary key columns that partition_key leaves out (#50)
+    String[][] cases = {
+      {"k1", "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))", "a", "b"},
+      {"k2", "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'a')", "a", "b"},
+      {
+        "k3",
+        "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'a, b')",
+        "a,b",
+        ""
+      },
+      {
+        "k4",
+        "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+            + " WITH (partition_key = 'a, b', clustering_key = '')",
+        "a,b",
+        ""
+      },
+      {
+        "k5",
+        "(a TEXT, b TEXT, c TEXT, v TEXT, PRIMARY KEY (a, b, c)) WITH (partition_key = 'a, b')",
+        "a,b",
+        "c"
+      },
+      {
+        "k6",
+        "(a TEXT, b TEXT, c TEXT, v TEXT, PRIMARY KEY (a, b, c))"
+            + " WITH (partition_key = 'a, b', clustering_key = 'c')",
+        "a,b",
+        "c"
+      },
+      {"k7", "(b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'b')", "b", "a"},
+    };
+    for (String[] c : cases) {
+      parser.parse("CREATE TABLE " + c[0] + " " + c[1]).getDdl().run();
+      org.mockito.ArgumentCaptor<TableMetadata> metadata =
+          org.mockito.ArgumentCaptor.forClass(TableMetadata.class);
+      verify(admin).createTable(eq(NS), eq(c[0]), metadata.capture(), eq(false));
+      assertThat(String.join(",", metadata.getValue().getPartitionKeyNames()))
+          .as(c[1])
+          .isEqualTo(c[2]);
+      assertThat(String.join(",", metadata.getValue().getClusteringKeyNames()))
+          .as(c[1])
+          .isEqualTo(c[3]);
+    }
+  }
+
+  @Test
+  public void parse_CreateTableWithKeysOtherThanPrimaryKey_ShouldFailWith42P16() {
+    // the ScalarDB key would leave out a PRIMARY KEY column, add one, or repeat one
+    for (String sql :
+        new String[] {
+          "CREATE TABLE r1 (b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'b', clustering_key = '')",
+          "CREATE TABLE r2 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a)) WITH (partition_key = 'a, b')",
+          "CREATE TABLE r3 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'a', clustering_key = 'v')",
+          "CREATE TABLE r4 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'a, b', clustering_key = 'b')",
+          "CREATE TABLE r5 (a TEXT, b TEXT, v TEXT) WITH (partition_key = 'a', clustering_key = 'a')",
+        }) {
+      assertThatThrownBy(() -> parser.parse(sql))
+          .as(sql)
+          .isInstanceOfSatisfying(
+              PgException.class, e -> assertThat(e.sqlState()).isEqualTo("42P16"));
+    }
+  }
+
+  @Test
   public void parse_CreateTable_ShouldBuildMetadataFromKeysAndOptions() throws Exception {
     Plan plan =
         parser.parse(
