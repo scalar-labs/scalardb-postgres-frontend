@@ -1559,6 +1559,22 @@ public class QueryParserTest {
   }
 
   @Test
+  public void pgNamespace_ConnectedNamespaceWithoutTables_ShouldBeListedAsPublic()
+      throws Exception {
+    // ScalarDB 3.x's JDBC admin lists only namespaces with tables; Flyway looks for its schema in
+    // pg_namespace and, not finding it, tries to create it (#48)
+    when(admin.getNamespaceNames()).thenReturn(Collections.emptySet());
+    when(admin.getNamespaceTableNames(NS)).thenReturn(Collections.emptySet());
+    String sql = "SELECT count(*) AS n FROM pg_catalog.pg_namespace WHERE nspname = 'public'";
+    when(admin.namespaceExists(NS)).thenReturn(true);
+    assertThat(new QueryParser(admin, NS).parse(sql).execute(transaction))
+        .containsExactly(map("n", 1L));
+    when(admin.namespaceExists(NS)).thenReturn(false);
+    assertThat(new QueryParser(admin, NS).parse(sql).execute(transaction))
+        .containsExactly(map("n", 0L));
+  }
+
+  @Test
   public void parse_CreateTableWithPartitionKey_ShouldTakeTheRestOfThePrimaryKeyAsClusteringKey()
       throws Exception {
     // {table, its key declaration, partition key, clustering key}: without clustering_key, the
