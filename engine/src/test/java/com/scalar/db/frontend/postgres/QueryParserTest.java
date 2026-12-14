@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -1626,6 +1627,25 @@ public class QueryParserTest {
           .isInstanceOfSatisfying(
               PgException.class, e -> assertThat(e.sqlState()).isEqualTo("42P16"));
     }
+  }
+
+  @Test
+  public void parse_CreateTableIfNotExistsOnAnExistingTable_ShouldSkipBeforeCheckingIt()
+      throws Exception {
+    // as PostgreSQL: a re-run startup script is not refused for keys the frontend now checks
+    when(admin.tableExists(NS, "t")).thenReturn(true);
+    String bad =
+        " t (b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b))"
+            + " WITH (partition_key = 'b', clustering_key = '')";
+    Plan plan = parser.parse("CREATE TABLE IF NOT EXISTS" + bad);
+    assertThat(plan.commandTag(0)).isEqualTo("CREATE TABLE");
+    assertThat(plan.notices).containsExactly("relation \"t\" already exists, skipping");
+    plan.getDdl().run();
+    verify(admin, never()).createTable(any(), any(), any(), anyBoolean());
+    // without IF NOT EXISTS the definition is still checked first
+    assertThatThrownBy(() -> parser.parse("CREATE TABLE" + bad))
+        .isInstanceOfSatisfying(
+            PgException.class, e -> assertThat(e.sqlState()).isEqualTo("42P16"));
   }
 
   @Test

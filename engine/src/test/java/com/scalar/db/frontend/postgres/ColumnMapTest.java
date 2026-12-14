@@ -402,6 +402,19 @@ public class ColumnMapTest {
   }
 
   @Test
+  public void createTableIfNotExists_OnAnExistingTableWithoutCreate_ShouldFailWith42501()
+      throws Exception {
+    // the skip must not let through what Cluster's createTable refused before it was skipped
+    parser.setDdlUser("alice");
+    when(admin.namespaceExists(NS)).thenReturn(true);
+    assertThat(state(() -> ddl("CREATE TABLE IF NOT EXISTS e (k INT PRIMARY KEY)")))
+        .isEqualTo("42501");
+    when(admin.hasPrivilege("alice", NS, AuthAdmin.Privilege.CREATE)).thenReturn(true);
+    ddl("CREATE TABLE IF NOT EXISTS e (k INT PRIMARY KEY)");
+    verify(admin, never()).createTable(eq(NS), eq("e"), any(), anyBoolean());
+  }
+
+  @Test
   public void createTable_WhenItFails_ShouldTakeBackItsRows() throws Exception {
     doThrow(new ExecutionException("no CREATE privilege"))
         .when(admin)
@@ -415,7 +428,8 @@ public class ColumnMapTest {
   public void createTableIfNotExists_LosingARace_ShouldPutBackTheWinnersRows() throws Exception {
     // another session created f with amount numeric(12,4) between the check and the create
     types.seed(NS, "f", "amount", declared("numeric(12,4)"));
-    when(admin.tableExists(NS, "f")).thenReturn(false, true);
+    // planning and the run each find no table; the race check after the failed create finds it
+    when(admin.tableExists(NS, "f")).thenReturn(false, false, true);
     doThrow(new ExecutionException("already exists"))
         .when(admin)
         .createTable(eq(NS), eq("f"), any(), anyBoolean());
@@ -428,7 +442,8 @@ public class ColumnMapTest {
   @Test
   public void createTable_OverAnExistingTable_ShouldLeaveItsRowsAlone() throws Exception {
     ddl("CREATE TABLE IF NOT EXISTS e (k INT PRIMARY KEY, amount NUMERIC(10,2))");
-    verify(admin).createTable(eq(NS), eq("e"), any(), eq(true));
+    // skipped as PostgreSQL skips it: ScalarDB is not even asked
+    verify(admin, never()).createTable(eq(NS), eq("e"), any(), anyBoolean());
     assertThat(types.describe()).noneMatch(r -> r.startsWith("ns.e/amount"));
   }
 
