@@ -6,8 +6,9 @@ and the psql scenario in `run.sh` (32 checks):
 `CREATE TABLE ... WITH (encrypted = '...')`, values stored as ciphertext, conditions, sorts and joins on
 encrypted columns evaluated in the frontend, and two users at different ABAC levels seeing and writing
 different rows of the same table. `results-20261015.txt` is a run of 2026-10-15, made with the standalone
-server in front of the node, which logged clients in through the Cluster client SDK until 3.21; the scenario
-has not been run against the in-node frontend yet.
+server in front of the node, which logged clients in through the Cluster client SDK until 3.21. On
+2026-12-14 the scenario passed against the in-node frontend (32 of 32, run twice), with a node built from
+Cluster's `postgres-frontend` branch (34cb37616) and the engine of frontend `main` (360c2f5).
 
 ## Setup
 
