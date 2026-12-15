@@ -272,6 +272,15 @@ audit	pg_catalog	overlay_1404	4	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\
 audit	pg_catalog	overlay_1405	1	IN	NO	NO	\N	text	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	text	\N	\N	\N	\N	1	\N
 audit	pg_catalog	overlay_1405	2	IN	NO	NO	\N	text	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	text	\N	\N	\N	\N	2	\N
 audit	pg_catalog	overlay_1405	3	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	3	\N
+audit	pg_catalog	pg_advisory_lock_2880	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_lock_2886	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_lock_2886	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
+audit	pg_catalog	pg_advisory_unlock_2884	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_unlock_2890	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_unlock_2890	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
+audit	pg_catalog	pg_advisory_xact_lock_3089	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_xact_lock_3093	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_advisory_xact_lock_3093	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
 audit	pg_catalog	pg_blocking_pids_2561	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pg_char_to_encoding_1264	1	IN	NO	NO	\N	name	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	name	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pg_collation_is_visible_3815	1	IN	NO	NO	\N	oid	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	oid	\N	\N	\N	\N	1	\N
@@ -313,6 +322,12 @@ audit	pg_catalog	pg_table_size_2997	1	IN	NO	NO	\N	regclass	\N	\N	\N	\N	\N	\N	\N	
 audit	pg_catalog	pg_tablespace_location_3778	1	IN	NO	NO	\N	oid	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	oid	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pg_tablespace_size_2322	1	IN	NO	NO	\N	oid	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	oid	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pg_total_relation_size_2286	1	IN	NO	NO	\N	regclass	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	regclass	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_try_advisory_lock_2882	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_try_advisory_lock_2888	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_try_advisory_lock_2888	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
+audit	pg_catalog	pg_try_advisory_xact_lock_3091	1	IN	NO	NO	\N	bigint	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int8	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_try_advisory_xact_lock_3095	1	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	1	\N
+audit	pg_catalog	pg_try_advisory_xact_lock_3095	2	IN	NO	NO	\N	integer	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	int4	\N	\N	\N	\N	2	\N
 audit	pg_catalog	pg_type_is_visible_2080	1	IN	NO	NO	\N	oid	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	oid	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pg_typeof_1619	1	IN	NO	NO	\N	"any"	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	any	\N	\N	\N	\N	1	\N
 audit	pg_catalog	pow_1346	1	IN	NO	NO	\N	double precision	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N	audit	pg_catalog	float8	\N	\N	\N	\N	1	\N

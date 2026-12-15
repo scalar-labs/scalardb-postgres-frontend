@@ -5,12 +5,15 @@ import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedTransaction;
 import com.scalar.db.api.DistributedTransactionAdmin;
 import com.scalar.db.api.DistributedTransactionManager;
+import com.scalar.db.api.Get;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.Upsert;
 import com.scalar.db.api.UpsertBuilder;
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.exception.transaction.CommitConflictException;
+import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
@@ -25,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import javax.annotation.Nullable;
 
@@ -63,6 +67,20 @@ class TypeStore {
           .addClusteringKey("column_name")
           .build();
 
+  /**
+   * Advisory locks across frontend processes (see {@link AdvisoryLocks}): a row is a lock its owner
+   * holds until {@code expires_at} (epoch milliseconds), which the owner keeps moving ahead.
+   */
+  static final String LOCKS = "advisory_locks";
+
+  static final TableMetadata LOCKS_METADATA =
+      TableMetadata.newBuilder()
+          .addColumn("lock_key", DataType.TEXT)
+          .addColumn("owner", DataType.TEXT)
+          .addColumn("expires_at", DataType.BIGINT)
+          .addPartitionKey("lock_key")
+          .build();
+
   /** No store at all: nothing is read, and declaring a type fails. For tests and tools. */
   static final TypeStore NONE = new TypeStore();
 
@@ -77,6 +95,7 @@ class TypeStore {
   // what rows are read and written as, when the host has an identity of its own (a Cluster node)
   @Nullable private final Authenticator.Identity frontend;
   private volatile boolean exists; // once seen, assumed to stay
+  private volatile boolean locksExist; // likewise
 
   private TypeStore() {
     this.manager = null;
@@ -330,7 +349,9 @@ class TypeStore {
     }
     admin.createNamespace(NAMESPACE, true);
     admin.createTable(NAMESPACE, TABLE, METADATA, true);
+    admin.createTable(NAMESPACE, LOCKS, LOCKS_METADATA, true);
     exists = true;
+    locksExist = true;
     List<Map<String, Object>> rows = new ArrayList<>();
     if (!needsServiceUser()) {
       return rows; // a host with its own identity needs no user, password or property
@@ -342,13 +363,15 @@ class TypeStore {
       password = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
       admin.createUser(user, password);
     }
-    admin.grant(
-        user,
-        NAMESPACE,
-        TABLE,
-        AuthAdmin.Privilege.READ,
-        AuthAdmin.Privilege.WRITE,
-        AuthAdmin.Privilege.DELETE);
+    for (String table : new String[] {TABLE, LOCKS}) {
+      admin.grant(
+          user,
+          NAMESPACE,
+          table,
+          AuthAdmin.Privilege.READ,
+          AuthAdmin.Privilege.WRITE,
+          AuthAdmin.Privilege.DELETE);
+    }
     rows.add(property("scalar.db.postgres.metadata_user", user));
     rows.add(
         property(
@@ -359,6 +382,129 @@ class TypeStore {
                     + user
                     + " PASSWORD sets a new one)"));
     return rows;
+  }
+
+  // ---- advisory locks ----
+
+  /**
+   * Takes the lock {@code key} for {@code owner} until {@code expiresAt}, unless another owner
+   * holds it past {@code now}. False when it does, or when another taker's transaction won the race
+   * (a conflict on the row: ScalarDB lets only one of two writers of a record commit).
+   */
+  boolean tryLock(String key, String owner, long now, long expiresAt) throws ExecutionException {
+    requireLocks();
+    try {
+      return Boolean.TRUE.equals(
+          inTransaction(
+              tx -> {
+                Optional<Result> row = tx.get(lockGet(key));
+                if (row.isPresent()
+                    && !owner.equals(row.get().getText("owner"))
+                    && row.get().getBigInt("expires_at") > now) {
+                  return false;
+                }
+                tx.upsert(lockUpsert(key, owner, expiresAt));
+                return true;
+              }));
+    } catch (ExecutionException e) {
+      if (conflict(e)) {
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  /** Whether the transaction lost to another writer of the same row. */
+  private static boolean conflict(ExecutionException e) {
+    return e.getCause() instanceof CrudConflictException
+        || e.getCause() instanceof CommitConflictException;
+  }
+
+  /** Moves the lease of {@code owner}'s lock ahead to {@code expiresAt}; false if it lost it. */
+  boolean renewLock(String key, String owner, long expiresAt) throws ExecutionException {
+    return Boolean.TRUE.equals(
+        inTransaction(
+            tx -> {
+              Optional<Result> row = tx.get(lockGet(key));
+              if (!row.isPresent() || !owner.equals(row.get().getText("owner"))) {
+                return false;
+              }
+              tx.upsert(lockUpsert(key, owner, expiresAt));
+              return true;
+            }));
+  }
+
+  /**
+   * Releases {@code owner}'s lock; one another owner took after it expired stays. Retried when it
+   * conflicts: with this process's own renewal of the lease, most likely, which writes the same
+   * row.
+   */
+  void unlock(String key, String owner) throws ExecutionException {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        deleteLock(key, owner);
+        return;
+      } catch (ExecutionException e) {
+        if (!conflict(e) || attempt == 5) {
+          throw e;
+        }
+      }
+      try {
+        Thread.sleep(10L * attempt);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new ExecutionException("interrupted while releasing advisory lock " + key, e);
+      }
+    }
+  }
+
+  private void deleteLock(String key, String owner) throws ExecutionException {
+    inTransaction(
+        tx -> {
+          Optional<Result> row = tx.get(lockGet(key));
+          if (row.isPresent() && owner.equals(row.get().getText("owner"))) {
+            tx.delete(
+                Delete.newBuilder()
+                    .namespace(NAMESPACE)
+                    .table(LOCKS)
+                    .partitionKey(Key.ofText("lock_key", key))
+                    .build());
+          }
+          return null;
+        });
+  }
+
+  private void requireLocks() throws ExecutionException {
+    if (!locksExist && admin != null) {
+      locksExist = admin.tableExists(NAMESPACE, LOCKS);
+    }
+    if (!locksExist) {
+      throw new PgException.Argument(
+          "55000",
+          "advisory locks need the frontend's metadata table "
+              + NAMESPACE
+              + "."
+              + LOCKS
+              + ": run CREATE FRONTEND METADATA TABLES as a superuser first");
+    }
+  }
+
+  private static Get lockGet(String key) {
+    return Get.newBuilder()
+        .namespace(NAMESPACE)
+        .table(LOCKS)
+        .partitionKey(Key.ofText("lock_key", key))
+        .build();
+  }
+
+  private static Upsert lockUpsert(String key, String owner, long expiresAt) {
+    return Upsert.newBuilder()
+        .namespace(NAMESPACE)
+        .table(LOCKS)
+        .partitionKey(Key.ofText("lock_key", key))
+        .textValue("owner", owner)
+        .bigIntValue("expires_at", expiresAt)
+        .build();
   }
 
   // ---- rows ----
@@ -454,7 +600,7 @@ class TypeStore {
 
   private ExecutionException failed(TransactionException e) {
     return new ExecutionException(
-        "the frontend's metadata table " + NAMESPACE + "." + TABLE + ": " + e.getMessage(), e);
+        "the frontend's metadata in " + NAMESPACE + ": " + e.getMessage(), e);
   }
 
   private static UpsertBuilder.Buildable upsert(String full, String column) {

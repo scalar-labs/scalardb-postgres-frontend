@@ -190,6 +190,11 @@ public final class PostgresServer implements AutoCloseable {
   // the declared types of columns, read and written as the frontend itself with authentication
   private volatile TypeStore typeStore;
 
+  /** For tests: the store new sessions use, in place of the one built from the configuration. */
+  void setTypeStore(TypeStore store) {
+    typeStore = store;
+  }
+
   /**
    * Applies the settings that depend on the ScalarDB configuration the manager was created from:
    * how long a session waits after DDL on an existing table, so that the engine's table metadata
@@ -572,6 +577,9 @@ public final class PostgresServer implements AutoCloseable {
           } catch (Exception e) {
             logger.warn("Rollback on disconnect failed", e);
           }
+        }
+        if (processor != null) {
+          processor.closeSession(); // its advisory locks, as PostgreSQL releases them
         }
         sessions.remove(accepted);
         if (activity != null) {
@@ -1498,6 +1506,7 @@ public final class PostgresServer implements AutoCloseable {
       if (!processor.inTransaction()) {
         closeSuspended();
       }
+      processor.endOfMessage(); // the implicit transaction's advisory locks
       reportSettings(processor);
       char status = processor.isAborted() ? 'E' : processor.inTransaction() ? 'T' : 'I';
       if (activity != null) {

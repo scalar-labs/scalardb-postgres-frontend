@@ -784,9 +784,20 @@ final class Evaluator {
    */
   static void checkInterrupt() {
     Statement s = STATEMENT.get();
-    if (s == null || (++s.tick & 0xFF) != 0) {
-      return;
+    if (s != null && (++s.tick & 0xFF) == 0) {
+      checkInterrupt(s);
     }
+  }
+
+  /** {@link #checkInterrupt} at once, for a wait that does little work between checks. */
+  static void checkInterruptNow() {
+    Statement s = STATEMENT.get();
+    if (s != null) {
+      checkInterrupt(s);
+    }
+  }
+
+  private static void checkInterrupt(Statement s) {
     if (s.cancel != null && s.cancel.get()) {
       throw new PgException.Argument("57014", "canceling statement due to user request");
     }
@@ -5548,6 +5559,17 @@ final class Evaluator {
           }
         case "CURRENT_DATABASE":
           return ctx.catalog == null ? null : ctx.catalog.database;
+        case "PG_ADVISORY_LOCK":
+        case "PG_ADVISORY_XACT_LOCK":
+        case "PG_TRY_ADVISORY_LOCK":
+        case "PG_TRY_ADVISORY_XACT_LOCK":
+        case "PG_ADVISORY_UNLOCK":
+          return advisoryLock(name, args, ctx);
+        case "PG_ADVISORY_UNLOCK_ALL":
+          if (ctx.catalog != null) {
+            ctx.catalog.advisoryLocks.unlockAll();
+          }
+          return ""; // void, whose text is empty, as in PostgreSQL
         case "PG_BACKEND_PID":
           { // the session's process ID; 0 outside a server session, as in a test
             Catalog.Activity session = SESSION.get();
@@ -5558,6 +5580,33 @@ final class Evaluator {
       }
     } catch (com.scalar.db.exception.storage.ExecutionException e) {
       throw new IllegalStateException("Catalog lookup failed: " + e.getMessage(), e);
+    }
+  }
+
+  /** The advisory lock functions on one bigint key or two integer ones (AdvisoryLocks). */
+  @Nullable private static Object advisoryLock(String name, List<Object> args, Context ctx)
+      throws com.scalar.db.exception.storage.ExecutionException {
+    if (args.contains(null)) {
+      return null; // strict, as in PostgreSQL
+    }
+    if (ctx.catalog == null) {
+      throw new PgException.Argument("0A000", "advisory locks need a session");
+    }
+    AdvisoryLocks locks = ctx.catalog.advisoryLocks;
+    String key =
+        args.size() == 2
+            ? locks.key(num(args, 0).intValue(), num(args, 1).intValue())
+            : locks.key(num(args, 0).longValue());
+    boolean xact = name.contains("XACT");
+    switch (name) {
+      case "PG_ADVISORY_UNLOCK":
+        return locks.unlock(key);
+      case "PG_ADVISORY_LOCK":
+      case "PG_ADVISORY_XACT_LOCK":
+        locks.lock(key, xact);
+        return ""; // void
+      default:
+        return locks.tryLock(key, xact);
     }
   }
 

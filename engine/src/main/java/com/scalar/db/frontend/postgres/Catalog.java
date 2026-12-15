@@ -1560,6 +1560,7 @@ final class Catalog {
   final String database;
   String user = OWNER; // the connecting user, for current_user
   TypeStore typeStore = TypeStore.NONE; // the declared types of columns
+  AdvisoryLocks advisoryLocks; // the session's, in the rows of typeStore
   boolean
       clusterUsers; // pg_roles lists Cluster's users and roles, and OWNER as a role nobody logs in
 
@@ -1591,6 +1592,7 @@ final class Catalog {
     this.admin = admin;
     this.database = database;
     this.searchPath = Collections.singletonList(database);
+    this.advisoryLocks = new AdvisoryLocks(typeStore, database);
   }
 
   /** The columns of a catalog table, or null if {@code schema.name} is not one. */

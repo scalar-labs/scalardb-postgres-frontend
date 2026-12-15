@@ -51,7 +51,7 @@ public class TypeStoreTest {
   }
 
   @Test
-  public void create_WithAuth_ShouldMakeTheServiceUserOnceAndGrantTheTableOnly() throws Exception {
+  public void create_WithAuth_ShouldMakeTheServiceUserOnceAndGrantTheTablesOnly() throws Exception {
     DistributedTransactionAdmin admin = mock(DistributedTransactionAdmin.class);
     TypeStore store = new TypeStore(mock(DistributedTransactionManager.class), admin, auth());
     assertThat(store.needsServiceUser()).isTrue();
@@ -69,6 +69,14 @@ public class TypeStoreTest {
             AuthAdmin.Privilege.READ,
             AuthAdmin.Privilege.WRITE,
             AuthAdmin.Privilege.DELETE);
+    verify(admin)
+        .grant(
+            TypeStore.DEFAULT_USER,
+            TypeStore.NAMESPACE,
+            TypeStore.LOCKS,
+            AuthAdmin.Privilege.READ,
+            AuthAdmin.Privilege.WRITE,
+            AuthAdmin.Privilege.DELETE);
     assertThat(rows)
         .extracting(r -> r.get("value"))
         .containsExactly(TypeStore.DEFAULT_USER, password.getValue());
@@ -79,7 +87,7 @@ public class TypeStoreTest {
   }
 
   @Test
-  public void create_WithAFrontendIdentity_ShouldCreateTheTableOnly() throws Exception {
+  public void create_WithAFrontendIdentity_ShouldCreateTheTablesOnly() throws Exception {
     // a Cluster node: the rows are written under its own authority, so no user, password or
     // property
     DistributedTransactionAdmin admin = mock(DistributedTransactionAdmin.class);
@@ -89,6 +97,7 @@ public class TypeStoreTest {
     assertThat(store.create()).isEmpty();
     verify(admin).createNamespace(TypeStore.NAMESPACE, true);
     verify(admin).createTable(TypeStore.NAMESPACE, TypeStore.TABLE, TypeStore.METADATA, true);
+    verify(admin).createTable(TypeStore.NAMESPACE, TypeStore.LOCKS, TypeStore.LOCKS_METADATA, true);
     verifyNoMoreInteractions(admin);
     assertThat(store.exists()).isTrue();
   }
