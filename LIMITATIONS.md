@@ -169,12 +169,15 @@ at the end of this section.
   adds casts, as `'x'::text`). Other ScalarDB clients do not see defaults, and a frontend release
   without them leaves such a column unwritable rather than filling it with `NULL`. A deployment
   whose metadata table predates defaults runs `CREATE FRONTEND METADATA TABLES` again to add its
-  `column_default` column, and then waits for ScalarDB's table metadata cache
-  (`scalar.db.metadata.cache_expiration_time_secs`, 60 seconds by default) before declaring one.
+  `column_default` column, and then restarts every frontend process before declaring one.
+  ScalarDB caches table metadata (`scalar.db.metadata.cache_expiration_time_secs`, 60 seconds by
+  default, never expiring with `-1`), and until a process sees the new column it refuses
+  `CREATE TABLE` with a `DEFAULT` and inserts `NULL`, without an error, where a default belongs.
 - **A table without a primary key lasts only until its session adds one.** ScalarDB tables need a
   key, so `CREATE TABLE` without one is kept in the session, with a `NOTICE`, and created when
   `ALTER TABLE ... ADD PRIMARY KEY` names its key, as Flyway creates its history table. Until then
-  other sessions do not see it, no statement can use it, and it is gone when the session ends;
+  other sessions do not see it, any statement on it in its session fails with `0A000`, and it is
+  gone when the session ends;
   `DROP TABLE` drops it. `ADD PRIMARY KEY` on a table that exists is refused (`0A000`).
 - **Declared types are recorded in the frontend's metadata table** (`docs/type-encoding.md`): `CHAR(n)`,
   `VARCHAR(n)`, `SMALLINT`, `NUMERIC`, `JSON`, `JSONB` and `UUID` keep their declaration and PostgreSQL's rules for it
