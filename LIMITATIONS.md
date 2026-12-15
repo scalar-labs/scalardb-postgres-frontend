@@ -297,7 +297,8 @@ at the end of this section.
   process renews the lock every 10 seconds, so a lock whose process stops without releasing it
   frees itself within 30 seconds, and the processes' clocks must agree to within that. A waiting
   `pg_advisory_lock` polls rather than queues, and the `_shared` forms are not supported (`0A000`).
-  A session holds at most 1,000 advisory locks at once; one more fails with `53200`.
+  The sessions of one frontend process hold at most 1,000 advisory locks together, so that one
+  renewal pass ends well within a lease; one more fails with `53200`.
 
 ### Results that can differ without an error
 

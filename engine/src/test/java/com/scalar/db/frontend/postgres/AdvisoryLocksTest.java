@@ -75,6 +75,12 @@ public class AdvisoryLocksTest {
   private AdvisoryLocks a;
   private AdvisoryLocks b;
 
+  @org.junit.jupiter.api.AfterEach
+  public void tearDown() {
+    a.close(); // the process-wide count of held locks is shared by every test
+    b.close();
+  }
+
   @BeforeEach
   public void setUp() {
     store = new FakeStore();
@@ -85,7 +91,9 @@ public class AdvisoryLocksTest {
   @Test
   public void tryLock_HeldByAnotherSession_ShouldFailUntilReleased() throws Exception {
     assertThat(a.tryLock(a.key(1), false)).isTrue();
+    int held = AdvisoryLocks.heldInProcess();
     assertThat(b.tryLock(b.key(1), false)).isFalse();
+    assertThat(AdvisoryLocks.heldInProcess()).isEqualTo(held); // a lock not taken is not counted
     assertThat(b.tryLock(b.key(2), false)).isTrue(); // another key
     assertThat(a.unlock(a.key(1))).isTrue();
     assertThat(b.tryLock(b.key(1), false)).isTrue();
@@ -152,17 +160,22 @@ public class AdvisoryLocksTest {
   }
 
   @Test
-  public void tryLock_PastTheCap_ShouldFailWith53200() throws Exception {
-    for (int i = 0; i < AdvisoryLocks.MAX_LOCKS_PER_SESSION; i++) {
-      assertThat(a.tryLock(a.key(i), i % 2 == 0)).isTrue();
+  public void tryLock_PastTheProcessCap_ShouldFailWith53200() throws Exception {
+    // the cap counts every session of the process, as the renewal pass renews them all
+    int room = AdvisoryLocks.MAX_LOCKS_PER_PROCESS - AdvisoryLocks.heldInProcess();
+    for (int i = 0; i < room; i++) {
+      AdvisoryLocks s = i % 2 == 0 ? a : b;
+      assertThat(s.tryLock(s.key(i), i % 4 < 2)).isTrue();
     }
     assertThat(a.tryLock(a.key(0), false)).isTrue(); // one it holds again: no new lock
-    assertThatThrownBy(() -> a.tryLock(a.key(-1), false))
+    assertThatThrownBy(() -> b.tryLock(b.key(-1), false))
         .isInstanceOf(PgException.Argument.class)
         .satisfies(e -> assertThat(((PgException) e).sqlState()).isEqualTo("53200"));
-    assertThat(b.tryLock(b.key(-1), false)).isTrue(); // per session
-    a.unlockAll();
-    assertThat(a.tryLock(a.key(-2), false)).isTrue(); // room again
+    assertThat(store.owners).doesNotContainKey(b.key(-1));
+    a.close();
+    assertThat(b.tryLock(b.key(-1), false)).isTrue(); // room again
+    b.close();
+    assertThat(AdvisoryLocks.heldInProcess()).isEqualTo(AdvisoryLocks.MAX_LOCKS_PER_PROCESS - room);
   }
 
   @Test
