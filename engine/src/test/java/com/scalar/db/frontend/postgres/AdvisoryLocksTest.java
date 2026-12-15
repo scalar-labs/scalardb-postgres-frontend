@@ -42,6 +42,7 @@ public class AdvisoryLocksTest {
     final Map<String, String> owners = new ConcurrentHashMap<>();
     final List<String> events = Collections.synchronizedList(new ArrayList<>()); // lock k, unlock k
     final Set<String> failUnlock = ConcurrentHashMap.newKeySet(); // keys whose next release fails
+    int heldDuringTry = -1; // the process's count while the last tryLock was in flight
 
     FakeStore() {
       super(
@@ -53,6 +54,7 @@ public class AdvisoryLocksTest {
     @Override
     boolean tryLock(String key, String owner, long now, long expiresAt) {
       events.add("lock " + key);
+      heldDuringTry = AdvisoryLocks.heldInProcess();
       return owner.equals(owners.computeIfAbsent(key, k -> owner));
     }
 
@@ -163,10 +165,16 @@ public class AdvisoryLocksTest {
   public void tryLock_PastTheProcessCap_ShouldFailWith53200() throws Exception {
     // the cap counts every session of the process, as the renewal pass renews them all
     int room = AdvisoryLocks.MAX_LOCKS_PER_PROCESS - AdvisoryLocks.heldInProcess();
-    for (int i = 0; i < room; i++) {
+    for (int i = 0; i < room - 1; i++) {
       AdvisoryLocks s = i % 2 == 0 ? a : b;
       assertThat(s.tryLock(s.key(i), i % 4 < 2)).isTrue();
     }
+    assertThat(b.tryLock(b.key(0), false)).isFalse(); // a's: refused, and not counted
+    assertThat(store.heldDuringTry).isEqualTo(AdvisoryLocks.MAX_LOCKS_PER_PROCESS - 1);
+    // the last room left: an attempt in flight takes none, so it is not refused
+    int last = room - 1;
+    assertThat(b.tryLock(b.key(last), false)).isTrue();
+    assertThat(store.heldDuringTry).isEqualTo(AdvisoryLocks.MAX_LOCKS_PER_PROCESS - 1);
     assertThat(a.tryLock(a.key(0), false)).isTrue(); // one it holds again: no new lock
     assertThatThrownBy(() -> b.tryLock(b.key(-1), false))
         .isInstanceOf(PgException.Argument.class)
