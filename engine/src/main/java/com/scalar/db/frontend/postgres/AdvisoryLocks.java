@@ -32,6 +32,9 @@ final class AdvisoryLocks {
   // two owners hold a lock; a database-side clock (or fencing tokens) if that ever matters
   static final long LEASE_MILLIS = 30_000;
   private static final long RENEW_MILLIS = LEASE_MILLIS / 3;
+  // one renewal pass renews every lock of the process, a transaction each, well within a lease;
+  // PostgreSQL's shared lock table, about 6,400 entries by default, fails with 53200 likewise
+  static final int MAX_LOCKS_PER_SESSION = 1000;
   private static final String PROCESS = UUID.randomUUID().toString();
   private static final AtomicLong SESSIONS = new AtomicLong();
   private static final Set<AdvisoryLocks> HOLDING = ConcurrentHashMap.newKeySet();
@@ -74,6 +77,13 @@ final class AdvisoryLocks {
   /** pg_try_advisory_lock and pg_try_advisory_xact_lock: true when the lock is now held. */
   boolean tryLock(String key, boolean xact) throws ExecutionException {
     if (!held(key)) {
+      if (heldKeys().size() >= MAX_LOCKS_PER_SESSION) {
+        throw new PgException.Argument(
+            "53200",
+            "out of shared memory: a session holds at most "
+                + MAX_LOCKS_PER_SESSION
+                + " advisory locks");
+      }
       long now = System.currentTimeMillis();
       if (!store.tryLock(key, owner, now, now + LEASE_MILLIS)) {
         return false;
@@ -179,10 +189,12 @@ final class AdvisoryLocks {
   }
 
   private static void renewAll() {
-    long until = System.currentTimeMillis() + LEASE_MILLIS;
+    long start = System.currentTimeMillis();
     for (AdvisoryLocks locks : HOLDING) {
       for (String key : locks.heldKeys()) {
         try {
+          // a full lease from now, not from the pass's start, however long the pass takes
+          long until = System.currentTimeMillis() + LEASE_MILLIS;
           if (!locks.store.renewLock(key, locks.owner, until) && locks.held(key)) {
             logger.warn(
                 "Advisory lock {} was lost: its lease ran out before it was renewed, and another"
@@ -193,6 +205,14 @@ final class AdvisoryLocks {
           logger.warn("Renewing advisory lock {} failed: {}", key, e.getMessage());
         }
       }
+    }
+    long took = System.currentTimeMillis() - start;
+    if (took > LEASE_MILLIS / 2) {
+      logger.warn(
+          "Renewing the advisory locks of this process took {} ms, more than half their {} ms"
+              + " lease: a lock renewed late may be taken by another session",
+          took,
+          LEASE_MILLIS);
     }
   }
 

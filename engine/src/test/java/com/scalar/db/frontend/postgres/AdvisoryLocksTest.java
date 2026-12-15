@@ -152,6 +152,20 @@ public class AdvisoryLocksTest {
   }
 
   @Test
+  public void tryLock_PastTheCap_ShouldFailWith53200() throws Exception {
+    for (int i = 0; i < AdvisoryLocks.MAX_LOCKS_PER_SESSION; i++) {
+      assertThat(a.tryLock(a.key(i), i % 2 == 0)).isTrue();
+    }
+    assertThat(a.tryLock(a.key(0), false)).isTrue(); // one it holds again: no new lock
+    assertThatThrownBy(() -> a.tryLock(a.key(-1), false))
+        .isInstanceOf(PgException.Argument.class)
+        .satisfies(e -> assertThat(((PgException) e).sqlState()).isEqualTo("53200"));
+    assertThat(b.tryLock(b.key(-1), false)).isTrue(); // per session
+    a.unlockAll();
+    assertThat(a.tryLock(a.key(-2), false)).isTrue(); // room again
+  }
+
+  @Test
   public void lock_ShouldWaitForTheHolder() throws Exception {
     a.lock(a.key(1), false);
     CompletableFuture<Void> waiting =
