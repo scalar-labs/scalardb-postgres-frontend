@@ -33,10 +33,12 @@ final class AdvisoryLocks {
   // two owners hold a lock; a database-side clock (or fencing tokens) if that ever matters
   static final long LEASE_MILLIS = 30_000;
   private static final long RENEW_MILLIS = LEASE_MILLIS / 3;
-  // one renewal pass renews every lock of the process, a transaction each, so the process holds
-  // few enough for a pass to end well within a lease; PostgreSQL's lock table, shared by all
-  // sessions, fails with 53200 likewise when full
-  static final int MAX_LOCKS_PER_PROCESS = 1000;
+  // one renewal pass renews every lock of the process, a transaction each, one after another, and
+  // a lock waits a pass plus RENEW_MILLIS between renewals: 100 locks keep that within the lease up
+  // to about 200 ms a renewal. PostgreSQL's lock table, shared by all sessions, fails with 53200
+  // likewise when full.
+  // ponytail: serial renewal caps the locks; renew in parallel or in batches if more are needed
+  static final int MAX_LOCKS_PER_PROCESS = 100;
   private static final AtomicInteger HELD = new AtomicInteger(); // locks of all sessions
   private static final String PROCESS = UUID.randomUUID().toString();
   private static final AtomicLong SESSIONS = new AtomicLong();
@@ -80,26 +82,20 @@ final class AdvisoryLocks {
   /** pg_try_advisory_lock and pg_try_advisory_xact_lock: true when the lock is now held. */
   boolean tryLock(String key, boolean xact) throws ExecutionException {
     if (!held(key)) {
-      if (HELD.incrementAndGet() > MAX_LOCKS_PER_PROCESS) {
-        HELD.decrementAndGet();
+      // counted once taken, so attempts in flight (a waiting lock's polls) take no room; sessions
+      // racing at the cap can go a few past it
+      if (HELD.get() >= MAX_LOCKS_PER_PROCESS) {
         throw new PgException.Argument(
             "53200",
             "out of shared memory: the sessions of a frontend process hold at most "
                 + MAX_LOCKS_PER_PROCESS
                 + " advisory locks");
       }
-      boolean taken = false;
-      try {
-        long now = System.currentTimeMillis();
-        taken = store.tryLock(key, owner, now, now + LEASE_MILLIS);
-      } finally {
-        if (!taken) {
-          HELD.decrementAndGet();
-        }
-      }
-      if (!taken) {
+      long now = System.currentTimeMillis();
+      if (!store.tryLock(key, owner, now, now + LEASE_MILLIS)) {
         return false;
       }
+      HELD.incrementAndGet();
       HOLDING.add(this);
     }
     (xact ? transaction : session).merge(key, 1, Integer::sum);
