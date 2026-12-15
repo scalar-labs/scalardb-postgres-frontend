@@ -1199,7 +1199,7 @@ final class Catalog {
     empty("pg_inherits", "no table inheritance or partitions");
     empty("pg_enum", "no enum types");
     empty("pg_range", "no range types");
-    empty("pg_attrdef", "no column defaults");
+    empty("pg_attrdef", "rows only for columns with a DEFAULT, which few tables have");
     empty("pg_statistic_ext", "no extended statistics");
     empty("pg_publication", "no publications");
     empty("pg_publication_rel", "no publications");
@@ -2450,6 +2450,11 @@ final class Catalog {
           long typeOid = declared.encoded() ? declared.oid() : typeOid(type);
           long typmod = declared.encoded() ? declared.typmod() : -1L;
           boolean key = keys.contains(column);
+          String columnDefault = declared.columnDefault;
+          if (columnDefault != null) {
+            // pg_get_expr(adbin, adrelid) gives the expression back as written
+            row(t, "pg_catalog.pg_attrdef", oid++, relOid, (long) attnum, columnDefault);
+          }
           long collation = typeCollation(typeOid);
           columnCollations.put(column, collation);
           columnOpclasses.put(column, defaultOpclass(typeOid));
@@ -2464,7 +2469,7 @@ final class Catalog {
                   typeOid,
                   typmod,
                   key,
-                  false,
+                  columnDefault != null,
                   false,
                   collation,
                   "",
@@ -2489,7 +2494,7 @@ final class Catalog {
               key ? "NO" : "YES",
               INTERNAL_TYPE_NAMES.get(typeOid),
               characters ? (Object) (long) declared.length : null,
-              null,
+              columnDefault,
               bounded ? (Object) (long) declared.precision : nativePrecision(typeOid),
               typeOid == 1700 ? (Object) 10L : nativePrecision(typeOid) != null ? 2L : null,
               bounded ? (Object) (long) declared.scale : nativeScale(typeOid),

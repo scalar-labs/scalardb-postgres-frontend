@@ -87,6 +87,25 @@ public class TypeStoreTest {
   }
 
   @Test
+  public void create_OnATableMadeBeforeDefaults_ShouldAddItsColumn() throws Exception {
+    DistributedTransactionAdmin admin = mock(DistributedTransactionAdmin.class);
+    TableMetadata.Builder before = TableMetadata.newBuilder();
+    for (String c : TypeStore.METADATA.getColumnNames()) {
+      if (!c.equals(TypeStore.DEFAULT_COLUMN)) {
+        before.addColumn(c, TypeStore.METADATA.getColumnDataType(c));
+      }
+    }
+    when(admin.getTableMetadata(TypeStore.NAMESPACE, TypeStore.TABLE))
+        .thenReturn(
+            before.addPartitionKey("full_table_name").addClusteringKey("column_name").build());
+    new TypeStore(mock(DistributedTransactionManager.class), admin, auth(), new Frontend())
+        .create();
+    verify(admin)
+        .addNewColumnToTable(
+            TypeStore.NAMESPACE, TypeStore.TABLE, TypeStore.DEFAULT_COLUMN, DataType.TEXT);
+  }
+
+  @Test
   public void create_WithAFrontendIdentity_ShouldCreateTheTablesOnly() throws Exception {
     // a Cluster node: the rows are written under its own authority, so no user, password or
     // property
@@ -98,6 +117,8 @@ public class TypeStoreTest {
     verify(admin).createNamespace(TypeStore.NAMESPACE, true);
     verify(admin).createTable(TypeStore.NAMESPACE, TypeStore.TABLE, TypeStore.METADATA, true);
     verify(admin).createTable(TypeStore.NAMESPACE, TypeStore.LOCKS, TypeStore.LOCKS_METADATA, true);
+    // a table made before column_default gets it
+    verify(admin).getTableMetadata(TypeStore.NAMESPACE, TypeStore.TABLE);
     verifyNoMoreInteractions(admin);
     assertThat(store.exists()).isTrue();
   }

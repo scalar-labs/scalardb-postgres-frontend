@@ -168,6 +168,11 @@ class QueryParser {
   // namespace.table -> the table's columns as clients see them; replaced, not cleared, after DDL,
   // so a plan keeps the maps it was made with (read from the lookup threads too)
   private Map<String, ColumnMap> columnMaps = new java.util.concurrent.ConcurrentHashMap<>();
+  // namespace.table -> a CREATE TABLE without a primary key, which ScalarDB cannot create: kept in
+  // this session until ALTER TABLE ... ADD PRIMARY KEY creates it, as Flyway does. Other sessions
+  // see no table meanwhile, as they would not see PostgreSQL's before the transaction commits.
+  // ponytail: session-only; a hidden key column if keyless tables must last (Liquibase's)
+  private final Map<String, CreateTable> keyless = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong DDL_GENERATION =
       new java.util.concurrent.atomic.AtomicLong();
   private long seenGeneration = DDL_GENERATION.get();
@@ -2668,7 +2673,8 @@ class QueryParser {
               : String.join(" ", definition.getColumnSpecs()).toUpperCase(Locale.ROOT);
       boolean keyColumn = specs.contains("PRIMARY KEY");
       notices.addAll(
-          unenforced(column, declaredText(definition.getColDataType()), specs, keyColumn));
+          unenforced(column, declaredText(definition.getColDataType()), specs, keyColumn, true));
+      String columnDefault = columnDefault(definition.getColumnSpecs());
       for (String earlier : columns) {
         if (earlier.equals(column)) {
           throw new PgException.Argument(
@@ -2685,7 +2691,8 @@ class QueryParser {
         }
       }
       columns.add(column);
-      ColumnType declared = recorded(declaredText(definition.getColDataType()));
+      ColumnType declared =
+          recorded(declaredText(definition.getColDataType())).withDefault(columnDefault);
       declaredTypes.put(column, declared);
       builder.addColumn(
           column,
@@ -2744,8 +2751,7 @@ class QueryParser {
                 .filter(c -> !partitionKey.contains(c))
                 .collect(java.util.stream.Collectors.toList());
     if (partitionKey.isEmpty()) {
-      throw new IllegalArgumentException(
-          "CREATE TABLE needs a PRIMARY KEY or WITH (partition_key = '...'): " + create);
+      return keyless(create, namespace, name, notices);
     }
     for (String column : partitionKey) {
       if (!columns.contains(column.trim())) {
@@ -2817,7 +2823,7 @@ class QueryParser {
     TableMetadata table = metadata;
     boolean ifNotExists = create.isIfNotExists();
     Map<String, ColumnType> recorded = new LinkedHashMap<>(declaredTypes);
-    recorded.values().removeIf(t -> !t.encoded());
+    recorded.values().removeIf(t -> !t.recorded());
     Plan plan =
         Plan.ddl(
             () -> {
@@ -2841,12 +2847,64 @@ class QueryParser {
   }
 
   /**
+   * CREATE TABLE without a primary key: kept in this session (see {@link #keyless}) until ALTER
+   * TABLE ... ADD PRIMARY KEY names one, when the table is created with it.
+   */
+  private Plan keyless(CreateTable create, String namespace, String name, List<String> notices) {
+    String key = namespace + "." + name;
+    Plan plan =
+        Plan.ddl(
+            () -> {
+              checkPrivilege(namespace, name, AuthAdmin.Privilege.CREATE);
+              if (create.isIfNotExists() && keyless.containsKey(key)) {
+                return;
+              }
+              if (admin.tableExists(namespace, name) || keyless.containsKey(key)) {
+                throw new PgException.Argument("42P07", "relation \"" + name + "\" already exists");
+              }
+              keyless.put(key, create);
+            },
+            "CREATE TABLE");
+    plan.notices.addAll(notices);
+    plan.notices.add(
+        "table \""
+            + name
+            + "\" has no primary key, which ScalarDB needs: it is created when ALTER TABLE ... ADD"
+            + " PRIMARY KEY names one in this session, and until then no statement can use it");
+    return plan;
+  }
+
+  /** The DEFAULT of a column definition as written, or null for none (DEFAULT NULL is none). */
+  @Nullable static String columnDefault(@Nullable List<String> specs) {
+    if (specs == null) {
+      return null;
+    }
+    for (int i = 0; i + 1 < specs.size(); i++) {
+      if (specs.get(i).equalsIgnoreCase("DEFAULT")) {
+        // the parser keeps a COLLATE after the expression in its token
+        String text = specs.get(i + 1).replaceFirst("(?is)\\s+COLLATE\\s+\\S+$", "").trim();
+        if (text.equalsIgnoreCase("NULL")) {
+          return null;
+        }
+        // a DEFAULT is evaluated without a row: a column reference or a subquery fails here, as
+        // a mistyped expression does, rather than at the first INSERT
+        Evaluator.eval(
+            ColumnMap.parseDefault(text),
+            Collections.<Map<String, Object>>emptyList(),
+            literalContext());
+        return text;
+      }
+    }
+    return null;
+  }
+
+  /**
    * What a column definition asks for that ScalarDB cannot keep: constraints other than the key,
    * defaults, and type modifiers. Accepted with a NOTICE rather than refused, since every ORM
    * writes them, but never silently.
    */
   private static List<String> unenforced(
-      String column, String declared, String specs, boolean keyColumn) {
+      String column, String declared, String specs, boolean keyColumn, boolean defaults) {
     List<String> out = new ArrayList<>();
     String base = declared.toLowerCase(Locale.ROOT).replaceAll("\\s*\\([^)]*\\)", "").trim();
     boolean withArgs = declared.contains("(");
@@ -2868,11 +2926,14 @@ class QueryParser {
     if (specs.matches(".*GENERATED\\s+(ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY.*")) {
       out.add(
           "identity on " + col + " does not generate values here: inserts must supply the column");
-    } else if (specs.contains("DEFAULT") && !specs.matches(".*DEFAULT\\s+NULL(\\s.*|$)")) {
-      // DEFAULT NULL is what an omitted column reads anyway; any other default would be lost
+    } else if (!defaults
+        && specs.contains("DEFAULT")
+        && !specs.matches(".*DEFAULT\\s+NULL(\\s.*|$)")) {
+      // DEFAULT NULL is what an omitted column reads anyway; another, on a new column, would have
+      // to be written into every existing row
       throw new PgException.Argument(
           "0A000",
-          "DEFAULT on " + col + " is not supported: the column would read NULL when it is omitted");
+          "DEFAULT on new " + col + " is not supported: the existing rows would read NULL");
     }
     switch (base) {
       case "char":
@@ -3006,6 +3067,9 @@ class QueryParser {
           String name = checkedCharacters(unquote(target.getName()));
           return Plan.ddl(
               () -> {
+                if (keyless.remove(namespace + "." + name) != null) {
+                  return; // this session's table without a key: nothing was created
+                }
                 Map<String, String> rows = typeStore.tokens(namespace, name);
                 admin.dropTable(namespace, name, ifExists);
                 afterDdl(() -> typeStore.deleteUnchanged(namespace, name, rows));
@@ -3080,6 +3144,12 @@ class QueryParser {
     List<String> notices = new ArrayList<>();
     for (AlterExpression expression : alter.getAlterExpressions()) {
       if (expression.getOperation() == AlterOperation.ADD
+          && expression.getIndex() != null
+          && "PRIMARY KEY".equalsIgnoreCase(expression.getIndex().getType())) {
+        List<String> key = new ArrayList<>();
+        expression.getIndex().getColumnsNames().forEach(c -> key.add(unquote(c)));
+        steps.add(() -> addPrimaryKey(namespace, name, key));
+      } else if (expression.getOperation() == AlterOperation.ADD
           && expression.getColDataTypeList() != null) {
         for (AlterExpression.ColumnDataType c : expression.getColDataTypeList()) {
           String column = checkedName(unquote(c.getColumnName()), true);
@@ -3089,7 +3159,7 @@ class QueryParser {
               c.getColumnSpecs() == null
                   ? ""
                   : String.join(" ", c.getColumnSpecs()).toUpperCase(Locale.ROOT);
-          notices.addAll(unenforced(column, declaredText(c.getColDataType()), specs, false));
+          notices.addAll(unenforced(column, declaredText(c.getColDataType()), specs, false, false));
           ColumnType declared = recorded(declaredText(c.getColDataType()));
           DataType type =
               declared.encoded() ? declared.storage : columnType(declaredText(c.getColDataType()));
@@ -3130,8 +3200,9 @@ class QueryParser {
                 checkNewColumn(columns, newName, oldName);
                 columns.checkWritable(oldName); // a type it cannot read, it cannot carry over
                 ColumnType type = columns.type(oldName);
-                if (type.encoded()) {
-                  rows = Collections.singletonMap(newName, type); // the type follows the column
+                if (type.recorded()) {
+                  // the type and the DEFAULT follow the column
+                  rows = Collections.singletonMap(newName, type);
                 }
               }
               Map<String, String> old = new HashMap<>(typeStore.tokens(namespace, name));
@@ -3171,6 +3242,34 @@ class QueryParser {
             "ALTER TABLE");
     plan.notices.addAll(notices);
     return plan;
+  }
+
+  /**
+   * ALTER TABLE ... ADD PRIMARY KEY: creates this session's table that had none (see {@link
+   * #keyless}) with that key. ScalarDB cannot change the key of a table that exists.
+   */
+  private void addPrimaryKey(String namespace, String name, List<String> key)
+      throws ExecutionException {
+    CreateTable create = keyless.get(namespace + "." + name);
+    if (create == null) {
+      if (!admin.tableExists(namespace, name)) {
+        throw new PgException.Argument("42P01", "relation \"" + name + "\" does not exist");
+      }
+      throw new PgException.Argument(
+          "0A000",
+          "Unsupported: ADD PRIMARY KEY on a table that exists (ScalarDB cannot change a key)");
+    }
+    List<Index> indexes = create.getIndexes();
+    List<Index> withKey = indexes == null ? new ArrayList<>() : new ArrayList<>(indexes);
+    withKey.add(new Index().withType("PRIMARY KEY").withColumnsNames(key));
+    create.setIndexes(withKey);
+    try {
+      Ddl ddl = java.util.Objects.requireNonNull(createTable(create).ddl);
+      ddl.run();
+    } finally {
+      create.setIndexes(indexes); // as it was, should the CREATE TABLE fail
+    }
+    keyless.remove(namespace + "." + name);
   }
 
   /**
@@ -6258,11 +6357,19 @@ class QueryParser {
       checkRowLength(insert, names, row, rows.get(0).size(), t);
       Map<String, Column<?>> columns = new LinkedHashMap<>();
       for (int i = 0; i < names.size(); i++) {
+        String name = names.get(i);
         columns.put(
-            names.get(i),
-            i >= row.size() || isDefaultKeyword(row.get(i))
-                ? columnFromText(t, names.get(i), null) // no column defaults: NULL
-                : value(t, names.get(i), row.get(i), ctx));
+            name,
+            i < row.size() && !isDefaultKeyword(row.get(i))
+                ? value(t, name, row.get(i), ctx)
+                : t.columns.hasDefault(name)
+                    ? value(t, name, t.columns.defaultValue(name), ctx)
+                    : columnFromText(t, name, null)); // no DEFAULT: NULL
+      }
+      for (String name : t.metadata.getColumnNames()) {
+        if (!names.contains(name) && t.columns.hasDefault(name)) {
+          columns.put(name, value(t, name, t.columns.defaultValue(name), ctx));
+        }
       }
       mutations.add(put(t, columns, upsert));
     }
@@ -6353,7 +6460,7 @@ class QueryParser {
       names.addAll(t.metadata.getColumnNames());
     }
     for (String key : keyColumns(t)) {
-      if (!names.contains(key)) {
+      if (!names.contains(key) && !t.columns.hasDefault(key)) {
         throw notNullViolation(key);
       }
     }
@@ -6438,7 +6545,8 @@ class QueryParser {
     }
     for (UpdateSet set : update.getUpdateSets()) {
       for (int i = 0; i < set.getColumns().size(); i++) {
-        b.value(value(t, columnName(set.getColumn(i)), defaultToNull(set.getValue(i)), ctx));
+        String column = columnName(set.getColumn(i));
+        b.value(value(t, column, defaultOf(t, column, set.getValue(i)), ctx));
       }
     }
     // A condition makes ScalarDB report a missing or non-matching row (as 0 rows) instead of
@@ -6643,7 +6751,7 @@ class QueryParser {
     for (UpdateSet set : update.getUpdateSets()) {
       for (int i = 0; i < set.getColumns().size(); i++) {
         setColumns.add(columnName(set.getColumn(i)));
-        setValues.add(defaultToNull(set.getValue(i)));
+        setValues.add(defaultOf(t, columnName(set.getColumn(i)), set.getValue(i)));
       }
     }
     boolean movesKey = false;
@@ -7511,7 +7619,13 @@ class QueryParser {
       }
       for (int i = 0; i < values.size(); i++) {
         c.columns.add(names.get(i));
-        c.values.add(defaultToNull(values.get(i)));
+        c.values.add(defaultOf(t, names.get(i), values.get(i)));
+      }
+      for (String column : t.metadata.getColumnNames()) {
+        if (!c.columns.contains(column) && t.columns.hasDefault(column)) {
+          c.columns.add(column);
+          c.values.add(t.columns.defaultValue(column));
+        }
       }
       return c;
     }
@@ -7549,8 +7663,9 @@ class QueryParser {
                   + t.table
                   + "\" does not exist");
         }
-        c.columns.add(existing(t.metadata, assignedColumn(col)));
-        c.values.add(defaultToNull(set.getValue(i)));
+        String column = existing(t.metadata, assignedColumn(col));
+        c.columns.add(column);
+        c.values.add(defaultOf(t, column, set.getValue(i)));
       }
     }
     c.movesKey = c.columns.stream().anyMatch(keyColumns(t)::contains);
@@ -7660,8 +7775,7 @@ class QueryParser {
     Plan read;
     List<String> keys; // the driving row's key for each target column
     if (insert.getSelect() == null) {
-      // INSERT ... DEFAULT VALUES: there are no column defaults here, so every column is NULL,
-      // which the key columns reject
+      // INSERT ... DEFAULT VALUES: every column its DEFAULT, or NULL, which a key column rejects
       read =
           Plan.constant(
               names, Collections.singletonList(new LinkedHashMap<String, Object>()), "SELECT");
@@ -7675,9 +7789,9 @@ class QueryParser {
         for (int i = 0; i < names.size(); i++) {
           row.put(
               names.get(i),
-              i >= tuple.size() || isDefaultKeyword(tuple.get(i))
-                  ? null
-                  : evalLiteral(tuple.get(i)));
+              i < tuple.size() && !isDefaultKeyword(tuple.get(i))
+                  ? evalLiteral(tuple.get(i))
+                  : t.columns.hasDefault(names.get(i)) ? DEFAULTED : null);
         }
         rows.add(row);
       }
@@ -7707,7 +7821,7 @@ class QueryParser {
                   "A primary key column cannot be updated: " + column);
             }
             setColumns.add(column);
-            setValues.add(defaultToNull(set.getValue(i)));
+            setValues.add(defaultOf(t, column, set.getValue(i)));
           }
         }
       }
@@ -7724,7 +7838,14 @@ class QueryParser {
         (row, reader) -> {
           Map<String, Object> proposed = new LinkedHashMap<>();
           for (int i = 0; i < names.size(); i++) {
-            proposed.put(names.get(i), row.get(keys.get(i)));
+            Object value = row.get(keys.get(i));
+            proposed.put(
+                names.get(i), value == DEFAULTED ? columnDefault(t, names.get(i), read) : value);
+          }
+          for (String c : allColumns) {
+            if (!proposed.containsKey(c) && t.columns.hasDefault(c)) {
+              proposed.put(c, columnDefault(t, c, read));
+            }
           }
           if (action != null) {
             Key partition = keyOf(t, t.metadata.getPartitionKeyNames(), proposed);
@@ -7800,6 +7921,17 @@ class QueryParser {
                     + (update ? "DO UPDATE" : "DO NOTHING")
                     + ")"),
         returning(insert.getReturningClause(), t, qualifier));
+  }
+
+  // a VALUES row's DEFAULT for a column that has one, evaluated as the row is written
+  private static final Object DEFAULTED = new Object();
+
+  /** The column's DEFAULT for a row being inserted now. */
+  @Nullable private static Object columnDefault(Target t, String column, Plan read) {
+    return Evaluator.eval(
+        t.columns.defaultValue(column),
+        Collections.<Map<String, Object>>emptyList(),
+        read.context(null));
   }
 
   /** A ScalarDB table and its metadata. */
@@ -9383,12 +9515,17 @@ class QueryParser {
     return columnName(e);
   }
 
-  /** {@code col = DEFAULT} in SET: there are no column defaults here, so it means NULL. */
+  /** {@code DEFAULT} as NULL, where only whether a value is a literal matters. */
   private static Expression defaultToNull(Expression e) {
     return isDefaultKeyword(e) ? new NullValue() : e;
   }
 
-  /** {@code DEFAULT} in a VALUES row: there are no column defaults here, so it means NULL. */
+  /** {@code col = DEFAULT} in SET or a VALUES row: the column's DEFAULT, or NULL without one. */
+  private static Expression defaultOf(Target t, String column, Expression e) {
+    return isDefaultKeyword(e) ? t.columns.defaultValue(column) : e;
+  }
+
+  /** {@code DEFAULT} in a VALUES row. */
   static boolean isDefaultKeyword(Expression e) {
     return isColumn(e)
         && ((net.sf.jsqlparser.schema.Column) e).getTable() == null

@@ -21,7 +21,7 @@ setting `search_path`, such as `SET search_path = public, inventory`.
 |----------|-----------|
 | Queries | `SELECT` with joins (inner, left, right, full, cross, natural, `LATERAL`), subqueries, `WITH` and `WITH RECURSIVE`, `UNION`, `INTERSECT`, `EXCEPT`, `GROUP BY`, `HAVING`, window functions, `DISTINCT` and `DISTINCT ON`, `ORDER BY`, `LIMIT` and `OFFSET`, `VALUES` |
 | Writes | `INSERT` (including multi-row `VALUES` and `INSERT ... SELECT`), `UPDATE`, `DELETE`, `INSERT ... ON CONFLICT DO NOTHING` and `DO UPDATE`, `RETURNING`, and `INSERT`, `UPDATE` or `DELETE` inside `WITH` |
-| Tables | `CREATE TABLE`, `DROP TABLE`, `TRUNCATE`, `ALTER TABLE ... ADD COLUMN`, `ALTER TABLE ... RENAME COLUMN`, `CREATE INDEX`, `DROP INDEX` |
+| Tables | `CREATE TABLE`, `DROP TABLE`, `TRUNCATE`, `ALTER TABLE ... ADD COLUMN`, `ALTER TABLE ... RENAME COLUMN`, `ALTER TABLE ... ADD PRIMARY KEY` (on a table created without one in the same session), `CREATE INDEX`, `DROP INDEX` |
 | Schemas | `CREATE SCHEMA`, `DROP SCHEMA` |
 | ScalarDB setup | `CREATE COORDINATOR TABLES`, `DROP COORDINATOR TABLES`, `CREATE FRONTEND METADATA TABLES` |
 | Transactions | `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SET TRANSACTION`, read-only transactions |

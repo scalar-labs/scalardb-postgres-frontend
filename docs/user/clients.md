@@ -66,8 +66,10 @@ then uses it needs `scalar.db.metadata.cache_expiration_time_secs` set to 5 seco
 
 ### Generated values and defaults
 
-`serial` columns and column defaults do not generate values. ORMs that rely on the database to assign IDs,
-such as an auto-increment primary key, need the application to supply them instead, for example as UUIDs.
+`serial` columns do not generate values. ORMs that rely on the database to assign IDs, such as an
+auto-increment primary key, need the application to supply them instead, for example as UUIDs. A column
+`DEFAULT` without columns or subqueries in it, such as a constant or `now()`, fills an omitted column, as in
+PostgreSQL.
 
 ### Timestamps
 

@@ -51,6 +51,8 @@ class TypeStore {
   static final String NAMESPACE = "scalardb_postgres_frontend";
   static final String TABLE = "column_types";
   static final String DEFAULT_USER = "scalardb_postgres_frontend";
+  // a column's DEFAULT; added to a table created before it by CREATE FRONTEND METADATA TABLES
+  static final String DEFAULT_COLUMN = "column_default";
 
   static final TableMetadata METADATA =
       TableMetadata.newBuilder()
@@ -63,6 +65,7 @@ class TypeStore {
           .addColumn("encoding", DataType.TEXT)
           .addColumn("data_type", DataType.TEXT)
           .addColumn("created_by", DataType.TEXT)
+          .addColumn(DEFAULT_COLUMN, DataType.TEXT)
           .addPartitionKey("full_table_name")
           .addClusteringKey("column_name")
           .build();
@@ -96,6 +99,7 @@ class TypeStore {
   @Nullable private final Authenticator.Identity frontend;
   private volatile boolean exists; // once seen, assumed to stay
   private volatile boolean locksExist; // likewise
+  private volatile boolean defaultsExist; // likewise
 
   private TypeStore() {
     this.manager = null;
@@ -180,6 +184,27 @@ class TypeStore {
     }
   }
 
+  /** True once the table has its column for DEFAULTs. */
+  private boolean defaultsExist() throws ExecutionException {
+    if (!defaultsExist && admin != null) {
+      TableMetadata m = admin.getTableMetadata(NAMESPACE, TABLE);
+      defaultsExist = m != null && m.getColumnNames().contains(DEFAULT_COLUMN);
+    }
+    return defaultsExist;
+  }
+
+  /** Refuses a DEFAULT until the table has its column for it. */
+  private void requireDefaults() throws ExecutionException {
+    if (!defaultsExist()) {
+      throw new PgException.Argument(
+          "55000",
+          "a column DEFAULT needs the column "
+              + DEFAULT_COLUMN
+              + " of the frontend's metadata table: run CREATE FRONTEND METADATA TABLES as a"
+              + " superuser first");
+    }
+  }
+
   /**
    * The declared types of a table's columns, by column name. A row whose column is gone, or now has
    * another ScalarDB type, is ignored.
@@ -202,12 +227,13 @@ class TypeStore {
       types.put(
           column,
           ColumnType.fromRow(
-              String.valueOf(row.getText("sql_type")),
-              integer(row, "type_precision"),
-              integer(row, "type_scale"),
-              integer(row, "type_length"),
-              String.valueOf(row.getText("encoding")),
-              type));
+                  String.valueOf(row.getText("sql_type")),
+                  integer(row, "type_precision"),
+                  integer(row, "type_scale"),
+                  integer(row, "type_length"),
+                  String.valueOf(row.getText("encoding")),
+                  type)
+              .withDefault(row.contains(DEFAULT_COLUMN) ? row.getText(DEFAULT_COLUMN) : null));
     }
     return types;
   }
@@ -226,6 +252,11 @@ class TypeStore {
       String token)
       throws ExecutionException {
     String full = namespace + "." + table;
+    boolean withDefaults = types.values().stream().anyMatch(t -> t.columnDefault != null);
+    if (withDefaults) {
+      requireDefaults();
+    }
+    boolean clearDefaults = defaultsExist(); // a row written over an older one drops its DEFAULT
     return java.util.Objects.requireNonNull(
         inTransaction(
             tx -> {
@@ -241,7 +272,7 @@ class TypeStore {
               }
               for (Map.Entry<String, ColumnType> e : types.entrySet()) {
                 ColumnType t = e.getValue();
-                tx.upsert(
+                UpsertBuilder.Buildable b =
                     upsert(full, e.getKey())
                         .textValue("sql_type", t.sqlType())
                         .intValue("type_precision", t.rowPrecision())
@@ -249,8 +280,11 @@ class TypeStore {
                         .intValue("type_length", t.rowLength())
                         .textValue("encoding", t.encoding())
                         .textValue("data_type", t.storage.name())
-                        .textValue("created_by", token)
-                        .build());
+                        .textValue("created_by", token);
+                if (clearDefaults) {
+                  b.textValue(DEFAULT_COLUMN, t.columnDefault);
+                }
+                tx.upsert(b.build());
               }
               return previous;
             }));
@@ -349,6 +383,11 @@ class TypeStore {
     }
     admin.createNamespace(NAMESPACE, true);
     admin.createTable(NAMESPACE, TABLE, METADATA, true);
+    TableMetadata types = admin.getTableMetadata(NAMESPACE, TABLE);
+    if (types != null && !types.getColumnNames().contains(DEFAULT_COLUMN)) {
+      admin.addNewColumnToTable(NAMESPACE, TABLE, DEFAULT_COLUMN, DataType.TEXT); // made before it
+    }
+    defaultsExist = true;
     admin.createTable(NAMESPACE, LOCKS, LOCKS_METADATA, true);
     exists = true;
     locksExist = true;
@@ -612,15 +651,19 @@ class TypeStore {
   }
 
   private static Upsert copy(String full, String column, Result row) {
-    return upsert(full, column)
-        .textValue("sql_type", row.getText("sql_type"))
-        .intValue("type_precision", integer(row, "type_precision"))
-        .intValue("type_scale", integer(row, "type_scale"))
-        .intValue("type_length", integer(row, "type_length"))
-        .textValue("encoding", row.getText("encoding"))
-        .textValue("data_type", row.getText("data_type"))
-        .textValue("created_by", row.getText("created_by"))
-        .build();
+    UpsertBuilder.Buildable b =
+        upsert(full, column)
+            .textValue("sql_type", row.getText("sql_type"))
+            .intValue("type_precision", integer(row, "type_precision"))
+            .intValue("type_scale", integer(row, "type_scale"))
+            .intValue("type_length", integer(row, "type_length"))
+            .textValue("encoding", row.getText("encoding"))
+            .textValue("data_type", row.getText("data_type"))
+            .textValue("created_by", row.getText("created_by"));
+    if (row.contains(DEFAULT_COLUMN)) {
+      b.textValue(DEFAULT_COLUMN, row.getText(DEFAULT_COLUMN));
+    }
+    return b.build();
   }
 
   private static Delete delete(String full, String column) {

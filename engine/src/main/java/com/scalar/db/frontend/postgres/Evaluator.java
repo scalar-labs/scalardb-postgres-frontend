@@ -5462,13 +5462,14 @@ final class Evaluator {
         case "PG_RELATION_SIZE":
         case "PG_TOTAL_RELATION_SIZE":
         case "PG_INDEXES_SIZE":
-        case "PG_GET_EXPR":
         case "COL_DESCRIPTION":
         case "SHOBJ_DESCRIPTION":
         case "PG_DATABASE_SIZE":
         case "PG_TABLESPACE_SIZE":
         case "PG_GET_PARTKEYDEF": // ScalarDB tables are not partitioned in PostgreSQL's sense
           return null;
+        case "PG_GET_EXPR": // the one node tree kept is pg_attrdef.adbin: the DEFAULT as written
+          return arg(args, 0) instanceof String ? arg(args, 0) : null;
         case "PG_STAT_GET_NUMSCANS": // DBeaver's index list; ScalarDB keeps no statistics
           return 0L; // PostgreSQL's answer for a relation with no statistics entry
         case "PG_FUNCTION_IS_VISIBLE": // every function is in pg_catalog: visible, if it exists

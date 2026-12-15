@@ -83,7 +83,6 @@ at the end of this section.
   | `pg_policy`, `pg_policies` | no row-level security |
   | `pg_inherits` | no table inheritance or partitions |
   | `pg_enum`, `pg_range` | no enum or range types |
-  | `pg_attrdef` | no column defaults |
   | `pg_sequence`, `pg_sequences` | no sequences |
   | `pg_extension`, `pg_available_extensions` | no extensions |
   | `pg_publication`, `pg_publication_rel`, `pg_publication_namespace`, `pg_subscription` | no replication |
@@ -159,9 +158,24 @@ at the end of this section.
   updates the rows in, and it often fails too. `ON CONFLICT DO UPDATE SET` on a key column is
   refused.
 - **Constraints other than the primary key are not enforced.** `NOT NULL` on non-key columns,
-  `UNIQUE`, `CHECK`, `REFERENCES` and `DEFAULT` are accepted by `CREATE TABLE` with a `NOTICE`
-  (visible in psql and as a driver warning) and then ignored: violating rows are stored, and an
-  omitted column with a `DEFAULT` reads `NULL`. `serial` columns do not generate values.
+  `UNIQUE`, `CHECK` and `REFERENCES` are accepted by `CREATE TABLE` with a `NOTICE`
+  (visible in psql and as a driver warning) and then ignored: violating rows are stored.
+  `serial` columns do not generate values.
+- **Column defaults are kept by the frontend.** A `DEFAULT` in `CREATE TABLE` is recorded, as
+  written, in the column's row of `scalardb_postgres_frontend.column_types`, and `INSERT` (also
+  `INSERT ... SELECT`, `ON CONFLICT` and `MERGE`) and `SET col = DEFAULT` evaluate it for each row.
+  It must be an expression without columns or subqueries, such as a constant or `now()`, and it
+  is shown as written by `information_schema.columns.column_default` and `pg_get_expr` (PostgreSQL
+  adds casts, as `'x'::text`). Other ScalarDB clients do not see defaults, and a frontend release
+  without them leaves such a column unwritable rather than filling it with `NULL`. A deployment
+  whose metadata table predates defaults runs `CREATE FRONTEND METADATA TABLES` again to add its
+  `column_default` column, and then waits for ScalarDB's table metadata cache
+  (`scalar.db.metadata.cache_expiration_time_secs`, 60 seconds by default) before declaring one.
+- **A table without a primary key lasts only until its session adds one.** ScalarDB tables need a
+  key, so `CREATE TABLE` without one is kept in the session, with a `NOTICE`, and created when
+  `ALTER TABLE ... ADD PRIMARY KEY` names its key, as Flyway creates its history table. Until then
+  other sessions do not see it, no statement can use it, and it is gone when the session ends;
+  `DROP TABLE` drops it. `ADD PRIMARY KEY` on a table that exists is refused (`0A000`).
 - **Declared types are recorded in the frontend's metadata table** (`docs/type-encoding.md`): `CHAR(n)`,
   `VARCHAR(n)`, `SMALLINT`, `NUMERIC`, `JSON`, `JSONB` and `UUID` keep their declaration and PostgreSQL's rules for it
   (`amount NUMERIC(10,2)` is a ScalarDB `BIGINT` column `amount` holding cents, and a row in
@@ -274,8 +288,8 @@ at the end of this section.
   statement reads or writes elsewhere (PostgreSQL runs them on one snapshot, so the rest of the
   statement would see the table unmodified; here they run first, in the statement's transaction),
   an expression index (`CREATE INDEX ... ON t (lower(name))`),
-  a column `DEFAULT` other than `DEFAULT NULL` (an omitted column always reads NULL here, so the
-  default would be lost silently), and a comparison of a text column with a number (`name = 1`),
+  a `DEFAULT` other than `DEFAULT NULL` on a column that `ALTER TABLE ... ADD COLUMN` adds (the
+  existing rows would read NULL rather than the default), and a comparison of a text column with a number (`name = 1`),
   which PostgreSQL rejects too.
   `CREATE UNIQUE INDEX` and a partial index (`... WHERE ...`) are created as plain indexes with a
   `NOTICE`: uniqueness is not enforced and the `WHERE` is not kept.

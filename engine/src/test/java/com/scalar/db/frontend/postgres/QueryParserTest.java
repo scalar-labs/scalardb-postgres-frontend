@@ -1705,9 +1705,9 @@ public class QueryParserTest {
                 .addPartitionKey("id")
                 .build(),
             false); // IF NOT EXISTS is the frontend's: it checks, then creates
-    assertThatThrownBy(() -> parser.parse("CREATE TABLE nokey (id int, name text)"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("PRIMARY KEY");
+    // without a key, kept in the session until ALTER TABLE ... ADD PRIMARY KEY (ColumnDefaultTest)
+    assertThat(parser.parse("CREATE TABLE nokey (id int, name text)").notices)
+        .anyMatch(n -> n.contains("has no primary key"));
     assertThatThrownBy(
             () ->
                 parser
@@ -2431,13 +2431,9 @@ public class QueryParserTest {
         .anyMatch(n -> n.startsWith("identity on column \"g\""))
         .anyMatch(n -> n.contains("UNIQUE (v, u)"));
     assertThat(plan.notices).hasSize(5);
-    // any other default would be lost: an omitted column reads NULL, so it is refused
-    assertThatThrownBy(
-            () -> parser.parse("CREATE TABLE d (id INT, v INT DEFAULT 7, PRIMARY KEY (id))"))
-        .hasMessageContaining("DEFAULT on column \"v\"");
-    assertThatThrownBy(
-            () -> parser.parse("CREATE TABLE d (id INT, w TEXT DEFAULT 'null', PRIMARY KEY (id))"))
-        .hasMessageContaining("DEFAULT on column \"w\"");
+    // on a new column, the existing rows would read NULL rather than the default: refused
+    assertThatThrownBy(() -> parser.parse("ALTER TABLE t ADD COLUMN v INT DEFAULT 7"))
+        .hasMessageContaining("DEFAULT on new column \"v\"");
     plan.getDdl().run();
     org.mockito.ArgumentCaptor<TableMetadata> metadata =
         org.mockito.ArgumentCaptor.forClass(TableMetadata.class);
