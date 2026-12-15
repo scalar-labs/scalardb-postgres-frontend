@@ -211,8 +211,10 @@ statement that would write more is refused before it writes anything. A session 
 
 ScalarDB enforces the primary key only. `NOT NULL` on columns outside the key, `UNIQUE`, `CHECK`,
 `REFERENCES` and `serial` are accepted with a `NOTICE` and not enforced: rows that violate them are stored,
-and a `serial` column does not generate values. A column `DEFAULT` other than `DEFAULT NULL` is refused,
-because an omitted column always reads `NULL`. Enforce these rules in the application.
+and a `serial` column does not generate values. Enforce these rules in the application. A column `DEFAULT`
+fills an omitted column if it has no columns or subqueries in it, such as a constant or `now()`; the frontend
+records it in its metadata table. A table created without a primary key is kept in its session until
+`ALTER TABLE ... ADD PRIMARY KEY` gives it one, as Flyway creates its history table.
 
 ## Changing tables
 

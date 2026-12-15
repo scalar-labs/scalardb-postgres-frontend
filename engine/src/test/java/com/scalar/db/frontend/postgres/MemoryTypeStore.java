@@ -42,6 +42,8 @@ final class MemoryTypeStore {
   /** Makes the table exist for {@code admin}, which must be a Mockito mock. */
   MemoryTypeStore(DistributedTransactionAdmin admin) throws Exception {
     when(admin.tableExists(TypeStore.NAMESPACE, TypeStore.TABLE)).thenReturn(true);
+    when(admin.getTableMetadata(TypeStore.NAMESPACE, TypeStore.TABLE))
+        .thenReturn(TypeStore.METADATA);
     DistributedTransactionManager manager = mock(DistributedTransactionManager.class);
     when(manager.begin(anyMap()))
         .thenAnswer(

@@ -74,8 +74,21 @@ final class ColumnType {
   final int scale; // numeric: s
   final int length; // varchar(n), char(n): n
   private final long scaledBound; // numeric(p,s) stored scaled: 10^p, the first unscaled too big
+  // the column's DEFAULT as written (now(), 'x'), which INSERT evaluates for an omitted column
+  @Nullable final String columnDefault;
 
   private ColumnType(Kind kind, DataType storage, int precision, int scale, int length) {
+    this(kind, storage, precision, scale, length, null);
+  }
+
+  private ColumnType(
+      Kind kind,
+      DataType storage,
+      int precision,
+      int scale,
+      int length,
+      @Nullable String columnDefault) {
+    this.columnDefault = columnDefault;
     this.kind = kind;
     this.storage = storage;
     this.precision = precision;
@@ -83,6 +96,20 @@ final class ColumnType {
     this.length = length;
     this.scaledBound =
         kind == Kind.NUMERIC_SCALED ? BigInteger.TEN.pow(precision).longValueExact() : 0;
+  }
+
+  /** This type with the column's DEFAULT expression, as written; null for none. */
+  ColumnType withDefault(@Nullable String expression) {
+    return new ColumnType(kind, storage, precision, scale, length, expression);
+  }
+
+  /**
+   * True for a column with a row in the frontend's table: a recorded type, or a DEFAULT. A native
+   * type's row says NATIVE, which a frontend without defaults reads as unknown, so it leaves the
+   * column unwritten rather than inserting NULL where the default belongs.
+   */
+  boolean recorded() {
+    return encoded() || columnDefault != null;
   }
 
   /** A column whose ScalarDB type is all there is to it. */
@@ -194,6 +221,9 @@ final class ColumnType {
       String encoding,
       DataType stored) {
     ColumnType unknown = new ColumnType(Kind.UNKNOWN_ENCODING, stored, 0, 0, 0);
+    if (sqlType.equals("NATIVE")) {
+      return encoding.equals(stored.name()) ? of(stored) : unknown; // a row for a DEFAULT alone
+    }
     int p = precision == null ? 0 : precision;
     int s = scale == null ? 0 : scale;
     int n = length == null ? 0 : length;
@@ -267,6 +297,8 @@ final class ColumnType {
         return kind.name();
       case TIMESTAMP:
         return storage.name(); // TIMESTAMP or TIMESTAMPTZ
+      case NATIVE:
+        return "NATIVE"; // a row for the column's DEFAULT alone
       default:
         throw new IllegalStateException("No row for a " + kind + " column");
     }
@@ -308,6 +340,7 @@ final class ColumnType {
       case UUID:
         return "TEXT";
       case TIMESTAMP:
+      case NATIVE:
         return storage.name(); // ScalarDB's own type
       default:
         throw new IllegalStateException("No row for a " + kind + " column");
