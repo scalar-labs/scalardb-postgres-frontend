@@ -289,6 +289,14 @@ at the end of this section.
   PostgreSQL, unless it is a custom dotted name such as `myapp.x`.
 - **`SELECT ... FOR UPDATE` / `FOR SHARE` take no lock.** ScalarDB is optimistic: the statement
   is accepted, and a concurrent writer is found out at commit time (`40001`), not blocked.
+- **Advisory locks are exclusive locks in a table, with a lease.** `pg_advisory_lock`,
+  `pg_try_advisory_lock`, their `_xact` forms, `pg_advisory_unlock` and `pg_advisory_unlock_all` exclude
+  sessions on every frontend process on the same ScalarDB, so that tools such as Flyway can migrate
+  from several instances at once. Each held lock is a row of `scalardb_postgres_frontend.advisory_locks`,
+  which `CREATE FRONTEND METADATA TABLES` creates; until then the functions fail with `55000`. Its
+  process renews the lock every 10 seconds, so a lock whose process stops without releasing it
+  frees itself within 30 seconds, and the processes' clocks must agree to within that. A waiting
+  `pg_advisory_lock` polls rather than queues, and the `_shared` forms are not supported (`0A000`).
 
 ### Results that can differ without an error
 

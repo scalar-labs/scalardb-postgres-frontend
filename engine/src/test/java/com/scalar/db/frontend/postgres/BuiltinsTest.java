@@ -3,6 +3,7 @@ package com.scalar.db.frontend.postgres;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +51,10 @@ public class BuiltinsTest {
     when(admin.getNamespaceNames()).thenReturn(Collections.singleton("audit"));
     when(admin.getNamespaceTableNames("audit")).thenReturn(Collections.emptySet());
     when(admin.namespaceExists("audit")).thenReturn(true);
+    // the advisory lock functions' table, free: each lock is taken at once
+    when(admin.tableExists(TypeStore.NAMESPACE, TypeStore.LOCKS)).thenReturn(true);
+    when(manager.begin(anyMap())).thenReturn(transaction);
+    when(transaction.get(any())).thenReturn(Optional.empty());
     server = new PostgresServer(manager, admin, 0);
     server.start();
   }
