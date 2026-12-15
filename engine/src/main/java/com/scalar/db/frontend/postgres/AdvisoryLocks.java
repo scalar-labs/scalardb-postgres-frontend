@@ -10,6 +10,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,9 +33,11 @@ final class AdvisoryLocks {
   // two owners hold a lock; a database-side clock (or fencing tokens) if that ever matters
   static final long LEASE_MILLIS = 30_000;
   private static final long RENEW_MILLIS = LEASE_MILLIS / 3;
-  // one renewal pass renews every lock of the process, a transaction each, well within a lease;
-  // PostgreSQL's shared lock table, about 6,400 entries by default, fails with 53200 likewise
-  static final int MAX_LOCKS_PER_SESSION = 1000;
+  // one renewal pass renews every lock of the process, a transaction each, so the process holds
+  // few enough for a pass to end well within a lease; PostgreSQL's lock table, shared by all
+  // sessions, fails with 53200 likewise when full
+  static final int MAX_LOCKS_PER_PROCESS = 1000;
+  private static final AtomicInteger HELD = new AtomicInteger(); // locks of all sessions
   private static final String PROCESS = UUID.randomUUID().toString();
   private static final AtomicLong SESSIONS = new AtomicLong();
   private static final Set<AdvisoryLocks> HOLDING = ConcurrentHashMap.newKeySet();
@@ -77,15 +80,24 @@ final class AdvisoryLocks {
   /** pg_try_advisory_lock and pg_try_advisory_xact_lock: true when the lock is now held. */
   boolean tryLock(String key, boolean xact) throws ExecutionException {
     if (!held(key)) {
-      if (heldKeys().size() >= MAX_LOCKS_PER_SESSION) {
+      if (HELD.incrementAndGet() > MAX_LOCKS_PER_PROCESS) {
+        HELD.decrementAndGet();
         throw new PgException.Argument(
             "53200",
-            "out of shared memory: a session holds at most "
-                + MAX_LOCKS_PER_SESSION
+            "out of shared memory: the sessions of a frontend process hold at most "
+                + MAX_LOCKS_PER_PROCESS
                 + " advisory locks");
       }
-      long now = System.currentTimeMillis();
-      if (!store.tryLock(key, owner, now, now + LEASE_MILLIS)) {
+      boolean taken = false;
+      try {
+        long now = System.currentTimeMillis();
+        taken = store.tryLock(key, owner, now, now + LEASE_MILLIS);
+      } finally {
+        if (!taken) {
+          HELD.decrementAndGet();
+        }
+      }
+      if (!taken) {
         return false;
       }
       HOLDING.add(this);
@@ -181,11 +193,17 @@ final class AdvisoryLocks {
   /** Deletes the row once neither level holds the lock any more. */
   private void release(String key) throws ExecutionException {
     if (!held(key)) {
+      HELD.decrementAndGet(); // the session no longer counts it, whatever the delete does
       if (session.isEmpty() && transaction.isEmpty()) {
         HOLDING.remove(this);
       }
       store.unlock(key, owner);
     }
+  }
+
+  /** How many locks the sessions of this process hold, for tests. */
+  static int heldInProcess() {
+    return HELD.get();
   }
 
   private static void renewAll() {
