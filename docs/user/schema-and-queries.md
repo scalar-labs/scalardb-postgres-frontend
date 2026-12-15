@@ -214,7 +214,8 @@ ScalarDB enforces the primary key only. `NOT NULL` on columns outside the key, `
 and a `serial` column does not generate values. Enforce these rules in the application. A column `DEFAULT`
 fills an omitted column if it has no columns or subqueries in it, such as a constant or `now()`; the frontend
 records it in its metadata table. A table created without a primary key is kept in its session until
-`ALTER TABLE ... ADD PRIMARY KEY` gives it one, as Flyway creates its history table.
+`ALTER TABLE ... ADD PRIMARY KEY` gives it one, as Flyway creates its history table; until then a statement
+on it fails with `0A000`.
 
 ## Changing tables
 

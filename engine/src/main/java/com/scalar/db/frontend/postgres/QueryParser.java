@@ -6639,8 +6639,8 @@ class QueryParser {
 
   /**
    * A VALUES row has a value per target column, as in PostgreSQL; without a column list a shorter
-   * row leaves the trailing columns to their defaults, which are NULL here, so they must not be key
-   * columns. All rows have one length.
+   * row leaves the trailing columns to their defaults, so a key column among them needs a DEFAULT.
+   * All rows have one length.
    */
   private static void checkRowLength(
       net.sf.jsqlparser.statement.insert.Insert insert,
@@ -6659,7 +6659,7 @@ class QueryParser {
         throw new PgException.Argument("42601", "INSERT has more target columns than expressions");
       }
       for (String key : keyColumns(t)) {
-        if (names.indexOf(key) >= row.size()) {
+        if (names.indexOf(key) >= row.size() && !t.columns.hasDefault(key)) {
           throw notNullViolation(key);
         }
       }
@@ -6722,6 +6722,11 @@ class QueryParser {
     }
     Target t = target(insert.getTable());
     Set<String> expected = new HashSet<>(insertColumns(insert, t));
+    for (String c : t.metadata.getColumnNames()) {
+      if (!expected.contains(c) && t.columns.hasDefault(c)) {
+        return false; // an Upsert would reset an existing row's omitted default columns
+      }
+    }
     expected.removeAll(keyColumns(t));
     Set<String> updated = new HashSet<>();
     for (UpdateSet set : action.getUpdateSets()) {
@@ -8193,6 +8198,13 @@ class QueryParser {
       ColumnMap columns = columnMap(userNamespace(namespace), name);
       if (columns != null) {
         return new Target(namespace, name, columns);
+      }
+      if (keyless.containsKey(namespace + "." + name)) {
+        throw new PgException.Argument(
+            "0A000",
+            "table \""
+                + name
+                + "\" has no primary key yet: ALTER TABLE ... ADD PRIMARY KEY creates it");
       }
     }
     // as PostgreSQL words it, with the name as written: relation "pg_catalog.pg_amop" does not

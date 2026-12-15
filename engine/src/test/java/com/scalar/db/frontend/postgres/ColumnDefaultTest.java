@@ -90,6 +90,37 @@ public class ColumnDefaultTest {
   }
 
   @Test
+  public void upsert_ShouldKeepTheDefaultColumnsOfARowThatExists() throws Exception {
+    run("INSERT INTO h (r, n) VALUES (7, 1)");
+    // a plain Upsert would write n = 42 over the existing row; PostgreSQL only updates d
+    run("INSERT INTO h (r, d) VALUES (7, 'q') ON CONFLICT (r) DO UPDATE SET d = EXCLUDED.d");
+    assertThat(row(7)).isEqualTo("1 q true");
+    run("INSERT INTO h (r, d) VALUES (8, 'q') ON CONFLICT (r) DO UPDATE SET d = EXCLUDED.d");
+    assertThat(row(8)).isEqualTo("42 q true");
+  }
+
+  @Test
+  public void shortRow_ShouldLeaveAKeyColumnWithADefaultToIt() throws Exception {
+    TableMetadata stored =
+        TableMetadata.newBuilder()
+            .addColumn("a", DataType.INT)
+            .addColumn("k", DataType.INT)
+            .addPartitionKey("k")
+            .build();
+    when(admin.getTableMetadata(NS, "g")).thenReturn(stored);
+    when(admin.tableExists(NS, "g")).thenReturn(true);
+    types.seed(NS, "g", "k", ColumnType.of(DataType.INT).withDefault("9"));
+    DistributedTransaction tx = mock(DistributedTransaction.class);
+    MemoryTable g = new MemoryTable(stored, tx);
+    parser.parse("INSERT INTO g VALUES (1)").execute(tx); // straight to an Insert
+    assertThat(parser.parse("SELECT k FROM g WHERE a = 1").execute(tx).get(0).get("k"))
+        .isEqualTo(9);
+    g.rows.clear();
+    assertThat(parser.parse("INSERT INTO g VALUES (2) RETURNING k").execute(tx).get(0).get("k"))
+        .isEqualTo(9); // read-driven
+  }
+
+  @Test
   public void createTable_ShouldRecordTheDefaultsAndShowThem() throws Exception {
     when(admin.namespaceExists(NS)).thenReturn(true);
     parser
@@ -146,6 +177,10 @@ public class ColumnDefaultTest {
     QueryParser other = new QueryParser(admin, NS);
     other.setTypeStore(types.store);
     assertThat(failure(other, "ALTER TABLE hist ADD PRIMARY KEY (\"rank\")")).isEqualTo("42P01");
+    // and until then every statement on it says why
+    assertThat(failure("INSERT INTO hist VALUES (1, now(), true)")).isEqualTo("0A000");
+    assertThat(failure("SELECT * FROM hist")).isEqualTo("0A000");
+    assertThat(failure(other, "SELECT * FROM hist")).isEqualTo("42P01");
 
     parser
         .parse("ALTER TABLE \"ns\".\"hist\" ADD CONSTRAINT \"hist_pk\" PRIMARY KEY (\"rank\")")
