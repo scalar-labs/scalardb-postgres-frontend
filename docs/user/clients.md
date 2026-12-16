@@ -39,11 +39,12 @@ updating, deleting and running a transaction.
 | Spring Data JDBC, Spring Data JPA (Hibernate 6) and MyBatis 3 (Java) | Work, with primary keys that the application supplies, such as `@GeneratedValue(strategy = GenerationType.UUID)`. Hibernate's `ddl-auto=update` creates tables. See [Reading rows that the transaction wrote](#reading-rows-that-the-transaction-wrote). |
 | Prisma 6 | `prisma db pull` reads the schema. |
 | DBeaver 26 | Browses tables, columns, keys and indexes, and edits rows in the data grid. |
+| Flyway 13 | Migrates, also from several instances at once. A failed migration needs a manual cleanup; see [Schema migrations](#schema-migrations). |
 | BenchBase | Runs TPC-C with two small patches: one for a catalog query, one that reorders two statements to avoid reading rows the transaction wrote. See `bench/tpcc/README.md`. |
 
 pgAdmin and DataGrip have not been tested.
 
-<!-- TODO: Add Flyway or Liquibase once tested. -->
+<!-- TODO: Add Liquibase once tested. -->
 
 ## What to know
 
@@ -59,10 +60,19 @@ For details, see [Transactions](transactions.md#reading-rows-that-the-transactio
 ### Schema migrations
 
 DDL takes effect immediately and is not undone by `ROLLBACK`, so a migration that fails halfway leaves the
-changes made before the failure. ScalarDB caches table metadata, so a migration tool that changes a table and
+changes made before the failure. The rows it wrote are rolled back, but not the tables, columns and indexes
+it created.
+
+Flyway runs each migration in one transaction on PostgreSQL and expects a failure to leave no trace. After a
+migration fails, its DDL is still in effect, but `flyway_schema_history` has no row for it. `flyway repair` finds no failed migration, and `flyway migrate` runs the migration again from
+the start, failing on what is already there, such as `42P07` for a table that exists. To recover, undo the
+migration's DDL by hand, such as with `DROP TABLE`, fix the migration, and run `flyway migrate` again. Writing
+`CREATE TABLE IF NOT EXISTS`, or giving each DDL statement a migration of its own, makes a rerun safe.
+
+ScalarDB caches table metadata, so a migration tool that changes a table and
 then uses it needs `scalar.db.metadata.cache_expiration_time_secs` set to 5 seconds or less; for details, see
-[Configuration](configuration.md#scalardb-properties-that-matter). `ALTER TABLE` supports only `ADD COLUMN` and
-`RENAME COLUMN`.
+[Configuration](configuration.md#scalardb-properties-that-matter). `ALTER TABLE` supports only `ADD COLUMN`,
+`RENAME COLUMN`, and `ADD PRIMARY KEY` on a table created without one in the same session.
 
 ### Generated values and defaults
 
