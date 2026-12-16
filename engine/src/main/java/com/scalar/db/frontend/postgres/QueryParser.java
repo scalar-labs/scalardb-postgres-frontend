@@ -1551,15 +1551,38 @@ class QueryParser {
               + "|short|smallint|tinyint|ubigint|uhugeint|uinteger|usmallint|utinyint|uuid|varbinary"
               + "|varchar)(?![\\w\"$])(?!\\s*(?:\\(|\\[|(?:[EeBbXxNn]|[Uu]&)?(?:'|\u0000)|precision\\b))");
 
+  // In ALTER TABLE, the column names that ADD [COLUMN] [IF NOT EXISTS], RENAME [COLUMN] and TO
+  // name: JSQLParser refuses keywords there that PostgreSQL takes as names (ADD COLUMN comment, as
+  // MySQL's COMMENT clause; RENAME COLUMN a TO text), so they are quoted there
+  private static final Pattern ALTER_TABLE = Pattern.compile("(?is)^\\s*ALTER\\s+TABLE\\b");
+  private static final Pattern ALTERED_NAME =
+      Pattern.compile(
+          "(?iU)(\\b(?:ADD(?:\\s+COLUMN)?(?:\\s+IF\\s+NOT\\s+EXISTS)?|RENAME(?:\\s+COLUMN)?|TO)\\s+)"
+              + "(?!(?:COLUMN|CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|IF|TO)(?![\\w$]))"
+              + "([A-Za-z_][\\w$]*+)");
+
   /**
    * The statement with the names above quoted, as PostgreSQL reads them: lower case. E'...' strings
    * are escaped first, as {@link #normalize} does, so that their text is never taken for code.
    */
   static String quotedNames(String sql) {
+    boolean alter = ALTER_TABLE.matcher(sql).find();
     return outsideLiterals(
         escapeStringQuotes(sql),
         code -> {
           StringBuilder out = new StringBuilder(code.length());
+          if (alter) {
+            Matcher a = ALTERED_NAME.matcher(code);
+            while (a.find()) {
+              a.appendReplacement(
+                  out,
+                  Matcher.quoteReplacement(
+                      a.group(1) + "\"" + a.group(2).toLowerCase(Locale.ROOT) + "\""));
+            }
+            a.appendTail(out);
+            code = out.toString();
+            out.setLength(0);
+          }
           // the star first, as normalize cannot see it after a name quoted here (FROM sample*)
           Matcher m = DIALECT_KEYWORD.matcher(code.replaceAll(INHERITANCE_STAR, "$1"));
           while (m.find()) {

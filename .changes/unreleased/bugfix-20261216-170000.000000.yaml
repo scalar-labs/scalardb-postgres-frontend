@@ -1,0 +1,3 @@
+kind: bugfix
+body: '`ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN` accept a column name that is a keyword PostgreSQL allows as a name, such as `comment`, `text`, `set`, `key` or `position`. They were refused with `Invalid SQL`, though `CREATE TABLE` accepted the same names. ([#49](https://github.com/scalar-labs/scalardb-postgres-frontend/issues/49))'
+time: 2026-12-16T17:00:00.000000+09:00
