@@ -132,7 +132,10 @@ at the end of this section.
   very large table without a key holds all its rows in the frontend.
 - **Inside a transaction, a query that scans rows the transaction already wrote fails**
   (`DB-CORE-10106`). This is a ScalarDB limitation; reads by primary key work.
-- **DDL inside a transaction takes effect at once** and is not undone by `ROLLBACK`.
+- **DDL inside a transaction takes effect at once** and is not undone by `ROLLBACK`. A migration tool
+  that relies on transactional DDL, as Flyway does on PostgreSQL, keeps no record of a migration that
+  failed halfway, while its DDL stays: the DDL is undone by hand before the migration runs again
+  (`docs/user/clients.md`).
 - **DDL on an existing table takes effect only when ScalarDB's table metadata cache expires.** ScalarDB
   caches table metadata for `scalar.db.metadata.cache_expiration_time_secs` (60 s by default) and does
   not refresh it after DDL, so for that long after `ALTER TABLE`, `DROP TABLE` or an index change,
