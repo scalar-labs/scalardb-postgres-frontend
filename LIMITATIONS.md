@@ -131,7 +131,7 @@ at the end of this section.
 - **Large sorts and aggregations run in the frontend's memory.** A query that sorts or groups a
   very large table without a key holds all its rows in the frontend.
 - **Inside a transaction, a query that scans rows the transaction already wrote fails**
-  (`DB-CORE-10106`). This is a ScalarDB limitation; reads by primary key work.
+  (`DB-CORE-10106`, SQLSTATE `0A000`). This is a ScalarDB limitation; reads by primary key work.
 - **DDL inside a transaction takes effect at once** and is not undone by `ROLLBACK`. A migration tool
   that relies on transactional DDL, as Flyway does on PostgreSQL, keeps no record of a migration that
   failed halfway, while its DDL stays: the DDL is undone by hand before the migration runs again
