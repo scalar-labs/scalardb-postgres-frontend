@@ -113,8 +113,8 @@ among them, which commits the writes before it and runs on its own.
 ## Reading rows that the transaction wrote
 
 Within a transaction, a query that scans a table can fail when the transaction has already written to the
-part of the table that the scan reads. ScalarDB refuses such a scan, and the error message contains
-`DB-CORE-10106`. A read by primary key works.
+part of the table that the scan reads. ScalarDB refuses such a scan, and the error has SQLSTATE `0A000` and
+a message that contains `DB-CORE-10106`. A read by primary key works.
 
 For example, the `SELECT` in the following transaction fails, because it scans the partition that the
 `INSERT` wrote to:
