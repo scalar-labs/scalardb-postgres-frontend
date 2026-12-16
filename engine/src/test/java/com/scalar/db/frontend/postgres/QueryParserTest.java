@@ -2189,6 +2189,15 @@ public class QueryParserTest {
     parser.parse("ALTER TABLE t ADD COLUMN note text, ADD flag boolean").getDdl().run();
     verify(admin).addNewColumnToTable(NS, "t", "note", DataType.TEXT);
     verify(admin).addNewColumnToTable(NS, "t", "flag", DataType.BOOLEAN);
+    // keywords that PostgreSQL takes as names there, which JSQLParser alone refuses
+    parser
+        .parse("ALTER TABLE t ADD COLUMN comment text, ADD COLUMN IF NOT EXISTS Set int")
+        .getDdl()
+        .run();
+    verify(admin).addNewColumnToTable(NS, "t", "comment", DataType.TEXT);
+    verify(admin).addNewColumnToTable(NS, "t", "set", DataType.INT);
+    parser.parse("ALTER TABLE t RENAME COLUMN name TO text").getDdl().run();
+    verify(admin).renameColumn(NS, "t", "name", "text");
     parser.parse("TRUNCATE t").getDdl().run();
     verify(admin).truncateTable(NS, "t");
     parser.parse("DROP TABLE IF EXISTS ns.t").getDdl().run();
