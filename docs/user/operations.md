@@ -132,7 +132,7 @@ A query that does not fix a table's partition key needs a cross-partition scan. 
 
 ### A statement fails with DB-CORE-10106
 
-The transaction scanned records that it had already written. Read by primary key, read before writing, or use
+The error has SQLSTATE `0A000` (feature not supported). The transaction scanned records that it had already written. Read by primary key, read before writing, or use
 `RETURNING`. For details, see [Transactions](transactions.md#reading-rows-that-the-transaction-wrote).
 
 ### A new column is missing, or an insert into it fails

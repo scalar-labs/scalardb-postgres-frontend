@@ -1696,6 +1696,11 @@ public final class PostgresServer implements AutoCloseable {
         || m.contains("DB-CORE-10152")) {
       return "0A000"; // feature_not_supported
     }
+    // core refusing a scan over records the transaction wrote: a valid statement it cannot run
+    // there, not the syntax error its IllegalArgumentException would otherwise map to (#52)
+    if (m.contains("DB-CORE-10106")) {
+      return "0A000"; // feature_not_supported
+    }
     if (m.contains("DB-CORE-10026")) {
       return "22025"; // invalid_escape_sequence
     }
