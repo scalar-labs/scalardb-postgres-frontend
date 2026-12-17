@@ -87,7 +87,7 @@ port to listen on as its second command-line argument (`5432` by default), not a
 | `scalar.db.postgres.listen_address` | All interfaces | The one address to listen on, such as `127.0.0.1`. |
 | `scalar.db.postgres.auth` | `none` | Only `none`: any client connects without a password, with the full access of the configured ScalarDB user. The server refuses to start with any other value; logging clients in as users needs the frontend in a ScalarDB Cluster node. |
 | `scalar.db.postgres.ssl.cert`, `scalar.db.postgres.ssl.key` | None | The PEM certificate chain and unencrypted PKCS#8 private key that make the server accept TLS. |
-| `scalar.db.postgres.backend_collation_check` | `true` | At startup, check that a backing PostgreSQL or MySQL database compares text in byte order, and refuse to start if it does not. |
+| `scalar.db.postgres.backend_collation_check` | `true` | At startup, check that the backing database compares text in Unicode code point order, as ScalarDB does, and refuse to start if it does not. With the JDBC storage, on any database ScalarDB supports, the check reads the database-wide text settings and the collation of every TEXT column of every table. See `LIMITATIONS.md` for what it cannot check. |
 | `scalar.db.postgres.timing_log_interval` | `0` (off) | For benchmarks: every this many seconds, log how much of the sessions' time went to waiting for ScalarDB and how much to the frontend's own work. |
 
 The standalone server also sets `scalar.db.scan_fetch_size` to `1000` unless the file sets it, so that a

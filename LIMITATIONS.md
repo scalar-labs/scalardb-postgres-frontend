@@ -347,13 +347,21 @@ the result is not what PostgreSQL would return.
   does, the winner's table is read with the loser's declared types; the winner's are restored when the
   loser's statement fails, or never, if the frontend stops in between. The fix needs ScalarDB to create
   a table and record its declared types in one step (todo 151).
-- **Text when the backing database's collation is not ScalarDB's.** On MySQL (default
-  `utf8mb4_0900_ai_ci`), or on PostgreSQL databases created with a locale other than `C`, whatever is
-  pushed down follows the database's collation while the same expression evaluated in the frontend
-  follows ScalarDB's, so one query can answer differently depending on the
-  path it takes. With the JDBC storage on PostgreSQL or MySQL, the frontend checks the
-  database's collation at startup and refuses to start on a mismatch, unless
-  `scalar.db.postgres.backend_collation_check=false`; ScalarDB Cluster is not checked.
+- **Text when the backing database's collation is not ScalarDB's.** Where a column does not compare
+  in Unicode code point order, whatever is pushed down follows the column's collation while the same
+  expression evaluated in the frontend follows ScalarDB's, so one query can answer differently
+  depending on the path it takes. ScalarDB 3.20.2 and later declare a binary collation on each TEXT
+  column they create, unless `scalar.db.jdbc.column_collation.enabled=false`; tables created before,
+  imported tables, and database-wide settings such as the encoding are not changed. With the JDBC
+  storage, on any database ScalarDB supports, the frontend reads at startup, through ScalarDB, the
+  database-wide text settings and the collation of every TEXT column of every table, and refuses to
+  start on a mismatch, unless `scalar.db.postgres.backend_collation_check=false`. On SQL Server, the
+  database's default collation must be a UTF-8 one, such as `Latin1_General_100_CI_AS_SC_UTF8`:
+  ScalarDB sends text through its code page, so CP1252, the usual default, loses other characters even
+  in UTF-8 columns, and the frontend refuses it. Not checked: the
+  other storages, multi-storage, ScalarDB Cluster, SQLite's column collations (ScalarDB reads only
+  its encoding), and, with `column_collation.enabled=false`, the database default that later tables
+  get, except on PostgreSQL and MySQL.
   Affected shapes: a range predicate on text (`WHERE name < 'a'`), `ORDER BY`
   on a clustering key, a lookup by text key or secondary index (`WHERE k = 'a'` matches the row `'A'`
   on MySQL), and a `JOIN` whose inner side is such a lookup (`JOIN t ON t.k = s.k` pairs `'a'` with
