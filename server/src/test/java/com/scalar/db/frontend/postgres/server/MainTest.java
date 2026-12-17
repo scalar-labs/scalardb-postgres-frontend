@@ -108,6 +108,18 @@ public class MainTest {
   }
 
   @Test
+  public void refusal_ShouldNameTheFirstFiveProblems() {
+    String refusal =
+        Main.refusal(java.util.Arrays.asList("a1", "a2", "a3", "a4", "a5", "a6", "a7"));
+    assertThat(refusal)
+        .contains("code point order")
+        .contains("a1. a2. a3. a4. a5. And 2 more. Correct these")
+        .doesNotContain("a6")
+        .contains("backend_collation_check=false");
+    assertThat(Main.refusal(java.util.Collections.singletonList("a1"))).contains("a1. Correct");
+  }
+
+  @Test
   public void resolvePlaceholders_ShouldResolveEveryValueAndDropEmptyOnes() {
     Properties properties =
         properties(
