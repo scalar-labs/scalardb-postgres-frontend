@@ -102,9 +102,20 @@ final class InProcessSocket extends Socket {
   }
 
   @Override
-  public void close() {
+  public void close() throws IOException {
     closed = true;
     in.close(true);
+    out.close(false);
+    super.close(); // whatever platform socket a method not overridden here created
+  }
+
+  @Override
+  public void shutdownInput() {
+    in.close(true);
+  }
+
+  @Override
+  public void shutdownOutput() {
     out.close(false);
   }
 
@@ -163,6 +174,84 @@ final class InProcessSocket extends Socket {
   @Override
   public void setSoLinger(boolean on, int linger) {}
 
+  // Every option is answered here: the methods of Socket would create a platform socket, a file
+  // descriptor that nothing else needs, to answer them (pgJDBC asks for the buffer sizes)
+
+  @Override
+  public int getSendBufferSize() {
+    return Pipe.INITIAL_BUFFER;
+  }
+
+  @Override
+  public int getReceiveBufferSize() {
+    return Pipe.INITIAL_BUFFER;
+  }
+
+  @Override
+  public int getSoLinger() {
+    return -1;
+  }
+
+  @Override
+  public void setReuseAddress(boolean on) {}
+
+  @Override
+  public boolean getReuseAddress() {
+    return false;
+  }
+
+  @Override
+  public void setTrafficClass(int tc) {}
+
+  @Override
+  public int getTrafficClass() {
+    return 0;
+  }
+
+  @Override
+  public void setOOBInline(boolean on) {}
+
+  @Override
+  public boolean getOOBInline() {
+    return false;
+  }
+
+  @Override
+  public void sendUrgentData(int data) throws IOException {
+    throw new SocketException("Urgent data is not supported in-process");
+  }
+
+  @Override
+  public void bind(SocketAddress bindpoint) {}
+
+  @Override
+  public void connect(SocketAddress endpoint) {}
+
+  @Override
+  public <T> Socket setOption(java.net.SocketOption<T> name, T value) {
+    return this; // as the setters above: accepted and ignored
+  }
+
+  @Override
+  @Nullable public <T> T getOption(java.net.SocketOption<T> name) {
+    return null;
+  }
+
+  @Override
+  public java.util.Set<java.net.SocketOption<?>> supportedOptions() {
+    return java.util.Collections.emptySet();
+  }
+
+  @Override
+  @Nullable public InetAddress getLocalAddress() {
+    return null;
+  }
+
+  @Override
+  public int getLocalPort() {
+    return -1;
+  }
+
   @Override
   @Nullable public InetAddress getInetAddress() {
     return null; // no network: as PostgreSQL shows a Unix-socket client
@@ -197,7 +286,11 @@ final class InProcessSocket extends Socket {
     static final int MAX_BUFFER = 4 << 20;
 
     private final boolean dropAfterReaderClosed;
-    private byte[] buffer = new byte[64 * 1024]; // grows while full, so an idle session stays small
+    static final int INITIAL_BUFFER = 64 * 1024;
+
+    // grows while full, and goes back to INITIAL_BUFFER once read empty, so an idle session that
+    // once moved a large result or batch stays small
+    private byte[] buffer = new byte[INITIAL_BUFFER];
     private int head; // the next byte to read
     private int count;
     private boolean readerClosed; // the reading end closed its socket
@@ -243,6 +336,10 @@ final class InProcessSocket extends Socket {
         System.arraycopy(buffer, head, b, off, n);
         head = (head + n) % buffer.length;
         count -= n;
+        if (count == 0 && buffer.length > INITIAL_BUFFER) {
+          buffer = new byte[INITIAL_BUFFER];
+          head = 0;
+        }
         notifyAll();
         return n;
       } finally {
