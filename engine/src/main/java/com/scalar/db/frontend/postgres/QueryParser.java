@@ -3616,7 +3616,7 @@ class QueryParser {
       }
       c.setTable(new Table(quoteIfNeeded(found.qualifier)));
       if (joinedName != null) {
-        c.setColumnName(joinedName);
+        c.setColumnName(quoteIfNeeded(joinedName));
       }
       found.projections.add(joinedName != null ? joinedName : name);
       return found;
