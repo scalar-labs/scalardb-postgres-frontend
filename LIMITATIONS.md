@@ -336,7 +336,9 @@ the result is not what PostgreSQL would return.
   on a clustering key, a lookup by text key or secondary index (`WHERE k = 'a'` matches the row `'A'`
   on MySQL), and a `JOIN` whose inner side is such a lookup (`JOIN t ON t.k = s.k` pairs `'a'` with
   `'A'`, while the same join with the sides swapped pairs nothing). Set the backing database up to
-  compare in byte order.
+  compare in byte order: when the frontend refuses, it logs the statements that convert each column,
+  and [Starting with imported tables](docs/user/operations.md#starting-with-imported-tables) explains
+  them.
 - **Reads are per record, not per statement, under `SNAPSHOT`.** A multi-row read next to a
   concurrent writer can see some rows from before that writer's commit and some from after:
   `SELECT sum(balance) FROM accounts` during a transfer can report a total that never existed.
