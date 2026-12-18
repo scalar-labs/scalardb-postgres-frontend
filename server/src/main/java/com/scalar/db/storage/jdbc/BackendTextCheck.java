@@ -31,6 +31,12 @@ public final class BackendTextCheck {
   // PostgreSQL types whose collation ALTER COLUMN ... TYPE <same type> COLLATE changes in place
   private static final Pattern POSTGRES_PLAIN_TYPE =
       Pattern.compile("text|character varying(\\(\\d+\\))?|character\\(\\d+\\)");
+  // MySQL column types a MODIFY restates exactly
+  private static final Pattern MYSQL_PLAIN_TYPE =
+      Pattern.compile("(var)?char\\(\\d+\\)|(tiny|medium|long)?text", Pattern.CASE_INSENSITIVE);
+  // names that need no escaping inside quotes: ScalarDB's enclose() escapes nothing, and a name
+  // with a quote would break out of the statement the operator is asked to run
+  private static final Pattern PLAIN_NAME = Pattern.compile("[\\p{L}\\p{N}_$]+");
 
   private BackendTextCheck() {}
 
@@ -130,11 +136,15 @@ public final class BackendTextCheck {
       boolean postgres = engine instanceof RdbEnginePostgresql;
       Map<String, String> definitions = new LinkedHashMap<>();
       List<String> byHand = new ArrayList<>();
+      boolean plainTable = plainName(namespace) && plainName(table);
       for (String column : columns.keySet()) {
         String definition =
-            postgres
-                ? postgresType(connection, engine.encloseFullTableName(namespace, table), column)
-                : mysqlDefinition(connection, namespace, table, column);
+            !plainTable || !plainName(column)
+                ? null
+                : postgres
+                    ? postgresType(
+                        connection, engine.encloseFullTableName(namespace, table), column)
+                    : mysqlDefinition(connection, namespace, table, column);
         if (definition == null) {
           byHand.add(column);
         } else {
@@ -156,7 +166,7 @@ public final class BackendTextCheck {
                 + fullName
                 + " "
                 + String.join(", ", byHand)
-                + ": not a plain column, so declare "
+                + ": not a plain column or name, so declare "
                 + engine.getBinaryTextCollationClause()
                 + " on it by hand, see "
                 + GUIDE);
@@ -245,6 +255,7 @@ public final class BackendTextCheck {
       st.setString(3, column);
       try (ResultSet rs = st.executeQuery()) {
         if (!rs.next()
+            || !MYSQL_PLAIN_TYPE.matcher(rs.getString(1)).matches()
             || rs.getString(3) != null
             || !isEmpty(rs.getString(4))
             || !isEmpty(rs.getString(5))
@@ -256,6 +267,11 @@ public final class BackendTextCheck {
             + ("NO".equalsIgnoreCase(rs.getString(2)) ? " NOT NULL" : " NULL");
       }
     }
+  }
+
+  /** Whether a name can go between quotes as it is. */
+  static boolean plainName(String name) {
+    return PLAIN_NAME.matcher(name).matches();
   }
 
   private static boolean isEmpty(@Nullable String s) {

@@ -29,4 +29,14 @@ public class BackendTextCheckTest {
     assertThat(BackendTextCheck.alter(new RdbEngineMariaDB(), "ns", "t", definitions, false))
         .contains("COLLATE utf8mb4_nopad_bin NOT NULL;");
   }
+
+  @Test
+  public void plainName_ShouldRefuseNamesThatWouldBreakOutOfTheQuotes() {
+    assertThat(BackendTextCheck.plainName("order_items$2")).isTrue();
+    assertThat(BackendTextCheck.plainName("名前")).isTrue();
+    assertThat(BackendTextCheck.plainName("a\"; DROP TABLE x; --")).isFalse();
+    assertThat(BackendTextCheck.plainName("a`b")).isFalse();
+    assertThat(BackendTextCheck.plainName("a b")).isFalse();
+    assertThat(BackendTextCheck.plainName("a\nb")).isFalse();
+  }
 }
