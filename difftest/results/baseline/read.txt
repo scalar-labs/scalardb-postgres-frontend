@@ -278,3 +278,4 @@ nth_value_zero BOTH_ERR
 star_of_quoted_mixed_case_alias OK
 star_with_quoted_mixed_case_alias OK
 ascii_code_points OK
+unnamed_join_quoted_mixed_case_column OK
