@@ -55,7 +55,7 @@ The following properties apply wherever the frontend runs.
 | `scalar.db.postgres.max_rows_in_memory` | `1000000` | The number of rows that one sort, aggregate, window or join input may hold in memory. A statement that needs more fails with SQLSTATE `54000`. |
 | `scalar.db.postgres.max_rows_per_write_ceiling` | None | The largest value that a session may set `scalardb.max_rows_per_write` to (see [Session settings](#session-settings)). When set, `0` (no limit) and larger values are refused with SQLSTATE `42501`. |
 | `scalar.db.postgres.allow_drop_coordinator_tables` | `false` | Whether any session may run `DROP COORDINATOR TABLES`. When `false`, only a ScalarDB Cluster superuser may run it. |
-| `scalar.db.postgres.ssl.require` | `true` with authentication, `false` without | Whether to refuse clients that do not use TLS. With authentication enabled, clients send passwords or tokens, so set this to `false` only for local testing. |
+| `scalar.db.postgres.ssl.require` | `true` with authentication, `false` without | Whether to refuse clients that do not use TLS. With authentication enabled, clients send passwords or tokens, so set this to `false` only for local testing. It applies to TCP clients only: a session that an embedding application opens in its own process has no network to encrypt and never uses TLS (see [In the same process](clients.md#in-the-same-process)). |
 
 :::warning
 

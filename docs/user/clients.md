@@ -40,12 +40,17 @@ Connection connection = DriverManager.getConnection(
 ```
 
 The host and port in the URL are not used. Connection pools and frameworks such as Spring Data JDBC take
-the same URL. The following points apply to these sessions:
+the same URL. The application builds the ScalarDB properties itself, so it must also set the ones that
+the frontend needs, above all the three `scalar.db.cross_partition_scan` properties; without them, a
+query that does not specify a table's partition key fails. For the list, see
+[ScalarDB properties that matter](configuration.md#scalardb-properties-that-matter).
+
+The following points apply to these sessions:
 
 - Without an authenticator, which is the case with ScalarDB itself rather than ScalarDB Cluster, every
   session runs with the access of the ScalarDB user that the transaction manager is configured with. With
   an authenticator that the application sets, sessions log in with a password, as over TCP, but TLS is not
-  required of them.
+  required of them, even with `scalar.db.postgres.ssl.require=true`, which applies to TCP clients.
 - The sessions count against `scalar.db.postgres.max_connections`. Cancelling a statement and
   `pg_stat_activity` work as over TCP; `pg_stat_activity` shows no client address, as PostgreSQL does
   for a Unix-socket client.

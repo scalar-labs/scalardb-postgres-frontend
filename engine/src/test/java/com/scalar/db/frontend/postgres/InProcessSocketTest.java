@@ -51,4 +51,64 @@ public class InProcessSocketTest {
     assertThat(pair[0].getInputStream().read()).isEqualTo(-1);
     assertThatThrownBy(pair[1]::getInputStream).isInstanceOf(SocketException.class);
   }
+
+  @Test
+  public void write_AfterTheClientClosed_ShouldFailOnTheServerEnd() throws Exception {
+    InProcessSocket[] pair = InProcessSocket.pair(); // [0] the client end, [1] the server end
+    pair[0].close();
+    // a session streaming rows to a client that hung up ends, as over TCP
+    assertThatThrownBy(() -> pair[1].getOutputStream().write(1))
+        .isInstanceOf(SocketException.class)
+        .hasMessage("Broken pipe");
+  }
+
+  @Test
+  public void read_OnAnInterruptedThread_ShouldGoOnAndKeepTheFlag() throws Exception {
+    InProcessSocket[] pair = InProcessSocket.pair();
+    Thread writer =
+        new Thread(
+            () -> {
+              try {
+                Thread.sleep(100);
+                pair[1].getOutputStream().write(9);
+              } catch (Exception e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    writer.start();
+    Thread.currentThread().interrupt();
+    try {
+      assertThat(pair[0].getInputStream().read()).isEqualTo(9);
+      assertThat(Thread.interrupted()).isTrue(); // and clears it for the next test
+    } finally {
+      writer.join();
+    }
+  }
+
+  @Test
+  public void write_ShouldGrowTheBufferUpToItsMaximumBeforeWaiting() throws Exception {
+    InProcessSocket[] pair = InProcessSocket.pair();
+    // a batch's worth with nobody reading yet, as pgJDBC sends before it reads the replies
+    pair[0].getOutputStream().write(new byte[1 << 20]);
+    assertThat(pair[1].getInputStream().available()).isEqualTo(1 << 20);
+    InProcessSocket.Pipe pipe = new InProcessSocket.Pipe(false);
+    pipe.write(new byte[InProcessSocket.Pipe.MAX_BUFFER], 0, InProcessSocket.Pipe.MAX_BUFFER);
+    assertThat(pipe.capacity()).isEqualTo(InProcessSocket.Pipe.MAX_BUFFER);
+    Thread writer =
+        new Thread(
+            () -> {
+              try {
+                pipe.write(new byte[] {1}, 0, 1); // full: waits for the reader
+              } catch (Exception e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    writer.start();
+    writer.join(200);
+    assertThat(writer.isAlive()).isTrue();
+    pipe.read(new byte[10], 0, 10, 0);
+    writer.join(5000);
+    assertThat(writer.isAlive()).isFalse();
+    assertThat(pipe.available()).isEqualTo(InProcessSocket.Pipe.MAX_BUFFER - 10 + 1);
+  }
 }
