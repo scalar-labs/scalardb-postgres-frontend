@@ -4516,8 +4516,7 @@ class QueryParser {
           if (s.catalogTable != null && c.equals(Catalog.TABLEOID)) {
             continue; // a system column
           }
-          Expression column =
-              new net.sf.jsqlparser.schema.Column(new Table(quoteIfNeeded(s.qualifier)), c);
+          Expression column = columnRef(s.qualifier, c);
           String name = multi ? s.qualifier + "." + c : c;
           for (int k = position + 1;
               !(e instanceof AllTableColumns) && k < plan.sources.size();
@@ -4530,10 +4529,7 @@ class QueryParser {
                 Function coalesce = new Function();
                 coalesce.setName("COALESCE");
                 coalesce.setParameters(
-                    new ExpressionList<Expression>(
-                        column,
-                        new net.sf.jsqlparser.schema.Column(
-                            new Table(quoteIfNeeded(later.qualifier)), c)));
+                    new ExpressionList<Expression>(column, columnRef(later.qualifier, c)));
                 column = coalesce;
               }
             }
@@ -5507,10 +5503,7 @@ class QueryParser {
         left.mergedOuter.add(c);
       }
       right.merged.put(c, left.qualifier);
-      conditions.add(
-          new EqualsTo(
-              new net.sf.jsqlparser.schema.Column(new Table(left.qualifier), c),
-              new net.sf.jsqlparser.schema.Column(new Table(right.qualifier), c)));
+      conditions.add(new EqualsTo(columnRef(left.qualifier, c), columnRef(right.qualifier, c)));
     }
     return conditions;
   }
@@ -6894,7 +6887,7 @@ class QueryParser {
     List<SelectItem<?>> items = new ArrayList<>();
     for (String column : columns) {
       // qualified: a joined table may have a column of the same name
-      items.add(SelectItem.from(new net.sf.jsqlparser.schema.Column(new Table(qualifier), column)));
+      items.add(SelectItem.from(columnRef(qualifier, column)));
     }
     for (int i = 0; i < extras.size(); i++) {
       items.add(SelectItem.from(extras.get(i), new Alias("$" + (i + 1))));
@@ -6904,7 +6897,7 @@ class QueryParser {
     if (distinctOn != null) {
       List<SelectItem<?>> on = new ArrayList<>();
       for (String column : distinctOn) {
-        on.add(SelectItem.from(new net.sf.jsqlparser.schema.Column(new Table(qualifier), column)));
+        on.add(SelectItem.from(columnRef(qualifier, column)));
       }
       net.sf.jsqlparser.statement.select.Distinct distinct =
           new net.sf.jsqlparser.statement.select.Distinct();
@@ -6953,7 +6946,7 @@ class QueryParser {
       if (e instanceof AllColumns) {
         for (String c : t.metadata.getColumnNames()) {
           returning.names.add(c);
-          returning.expressions.add(new net.sf.jsqlparser.schema.Column(new Table(qualifier), c));
+          returning.expressions.add(columnRef(qualifier, c));
           returning.column(t, c);
         }
       } else {
@@ -7500,10 +7493,7 @@ class QueryParser {
     List<SelectItem<?>> items = new ArrayList<>();
     for (String c : t.metadata.getColumnNames()) {
       targetKeys.add(tq + "." + c);
-      items.add(
-          SelectItem.from(
-              new net.sf.jsqlparser.schema.Column(new Table(quoteIfNeeded(tq)), c),
-              new Alias("\"" + tq + "." + c + "\"")));
+      items.add(SelectItem.from(columnRef(tq, c), new Alias("\"" + tq + "." + c + "\"")));
     }
     if (full) {
       // the source's whole row: NULL only where no source row joined (its columns may all be NULL)
@@ -7515,10 +7505,7 @@ class QueryParser {
     }
     for (String c : sourceNames) {
       sourceKeys.add(sq + "." + c);
-      items.add(
-          SelectItem.from(
-              new net.sf.jsqlparser.schema.Column(new Table(quoteIfNeeded(sq)), c),
-              new Alias("\"" + sq + "." + c + "\"")));
+      items.add(SelectItem.from(columnRef(sq, c), new Alias("\"" + sq + "." + c + "\"")));
     }
     // A subquery in a clause runs through the read's plan, which knows it only when it is planned
     // there: as CASE WHEN false THEN ... END, planned but never evaluated (a clause's expressions
@@ -7716,9 +7703,7 @@ class QueryParser {
       if (all || sq.equals(side)) {
         for (int i = 0; i < sourceNames.size(); i++) {
           labels.add(sourceNames.get(i));
-          returning.expressions.add(
-              new net.sf.jsqlparser.schema.Column(
-                  new Table(quoteIfNeeded(sq)), sourceNames.get(i)));
+          returning.expressions.add(columnRef(sq, sourceNames.get(i)));
           returning.oids.add(sourceOids[i]);
           returning.typmods.add(-1);
         }
@@ -7726,8 +7711,7 @@ class QueryParser {
       if (all || tq.equals(side)) {
         for (String c : t.metadata.getColumnNames()) {
           labels.add(c);
-          returning.expressions.add(
-              new net.sf.jsqlparser.schema.Column(new Table(quoteIfNeeded(tq)), c));
+          returning.expressions.add(columnRef(tq, c));
           returning.column(t, c);
         }
       }
@@ -9229,7 +9213,8 @@ class QueryParser {
         if (!grouped.contains(
             groupKey(
                 plan,
-                new net.sf.jsqlparser.schema.Column(new Table(c.getTable().getName()), key)))) {
+                new net.sf.jsqlparser.schema.Column(
+                    new Table(c.getTable().getName()), quoteIfNeeded(key))))) {
           return false;
         }
       }
@@ -9875,6 +9860,15 @@ class QueryParser {
     return identifier.startsWith("\"")
         ? identifier.substring(1, identifier.length() - 1).replace("\"\"", "\"")
         : identifier.toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * A reference to column {@code name} of {@code qualifier}, both resolved names (as in the
+   * metadata), quoted where needed so resolving it gives them back: {@code "Id"} stays {@code Id}.
+   */
+  static net.sf.jsqlparser.schema.Column columnRef(String qualifier, String name) {
+    return new net.sf.jsqlparser.schema.Column(
+        new Table(quoteIfNeeded(qualifier)), quoteIfNeeded(name));
   }
 
   /** The identifier as SQL text: quoted when unquoting would change it. */
