@@ -3280,6 +3280,57 @@ public class QueryParserTest {
   }
 
   @Test
+  public void execute_KeylessWriteOnQuotedMixedCaseKey_ShouldWriteByTheKey() throws Exception {
+    // #45: the read behind a write without a key condition named the key "Id" unquoted, as id
+    for (String key : new String[] {"Id", "ID"}) {
+      TableMetadata mc =
+          TableMetadata.newBuilder()
+              .addColumn(key, DataType.INT)
+              .addColumn("Name", DataType.TEXT)
+              .addPartitionKey(key)
+              .build();
+      String table = key.equals("Id") ? "mc_a" : "mc_c"; // the parser caches metadata per table
+      when(admin.getTableMetadata(NS, table)).thenReturn(mc);
+      Map<String, Column<?>> columns = new LinkedHashMap<>();
+      columns.put(key, IntColumn.of(key, 1));
+      columns.put("Name", TextColumn.of("Name", "x"));
+      when(transaction.scan(any())).thenReturn(List.of(new ResultImpl(columns, mc)));
+      String k = "\"" + key + "\"";
+
+      for (String sql :
+          new String[] {
+            "UPDATE " + table + " SET \"Name\" = 'y' WHERE \"Name\" = 'x'",
+            "UPDATE " + table + " AS c SET \"Name\" = 'y' WHERE c.\"Name\" = 'x'",
+            "UPDATE " + table + " SET \"Name\" = 'z' RETURNING " + k,
+            "DELETE FROM " + table + " WHERE \"Name\" = 'x'",
+            "DELETE FROM " + table + " AS c WHERE c.\"Name\" = 'x'"
+          }) {
+        org.mockito.Mockito.clearInvocations(transaction);
+        when(transaction.scan(any())).thenReturn(List.of(new ResultImpl(columns, mc)));
+        parser.parse(sql).execute(transaction);
+        List<com.scalar.db.api.Mutation> written = new ArrayList<>();
+        for (org.mockito.invocation.Invocation i :
+            org.mockito.Mockito.mockingDetails(transaction).getInvocations()) {
+          for (Object a : i.getArguments()) {
+            for (Object o : a instanceof List ? (List<?>) a : List.of(a)) {
+              if (o instanceof com.scalar.db.api.Mutation) {
+                written.add((com.scalar.db.api.Mutation) o);
+              }
+            }
+          }
+        }
+        assertThat(written)
+            .as(sql)
+            .isNotEmpty()
+            .allSatisfy(
+                m ->
+                    assertThat(m.getPartitionKey().getColumns())
+                        .containsExactly(IntColumn.of(key, 1)));
+      }
+    }
+  }
+
+  @Test
   public void parse_KeywordColumns_ShouldEvaluateToSessionValues() throws Exception {
     // pgjdbc's metadata queries start with SELECT current_catalog
     assertThat(parser.parse("SELECT current_catalog AS c, current_user AS u").execute(transaction))
