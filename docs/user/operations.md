@@ -89,7 +89,7 @@ What to do, by database:
 
 | Database | What the log shows | Notes |
 |---|---|---|
-| PostgreSQL | `ALTER TABLE ... ALTER COLUMN ... TYPE <same type> COLLATE "C"` | Rebuilds the column's indexes. Fails if a view depends on the column: drop and recreate the view around it. |
+| PostgreSQL | `ALTER TABLE ... ALTER COLUMN ... TYPE <same type> COLLATE "C"` | Rebuilds the column's indexes. Fails if a view depends on the column, as a ScalarDB virtual table does on its sources: drop the view, run the statement, and create the view again from its saved definition (`pg_get_viewdef`). |
 | MySQL, MariaDB | `ALTER TABLE ... MODIFY <column> <same type> CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin <same nullability>`; `utf8mb4_nopad_bin` on MariaDB | Copies the table. A `utf8mb3` key column longer than 768 characters exceeds the 3,072-byte index limit as `utf8mb4`. |
 | SQL Server | The collation to declare, `Latin1_General_100_BIN2_UTF8` | Drop the primary key, indexes and foreign keys on the column, run `ALTER TABLE ... ALTER COLUMN <column> <same type> COLLATE Latin1_General_100_BIN2_UTF8 <same nullability>`, and recreate them. |
 | Oracle | `-Duser.language=en` when a column follows the session's sort | The Oracle driver sets the session's `NLS_SORT` from the JVM's locale. Start the frontend with an English locale and the columns sort as `BINARY`, without a table change. A column declared with its own collation needs `MAX_STRING_SIZE=EXTENDED` and `ALTER TABLE ... MODIFY <column> COLLATE BINARY`. |
@@ -101,7 +101,7 @@ frontend does not write one that could drop an attribute. The same holds on any 
 table or column whose name has characters other than letters, digits, `_` and `$`: write that statement by
 hand, quoting the name as the database requires.
 
-Some problems are database-wide, and no table change fixes them:
+Some problems are database-wide, and no table change fixes them. The frontend then lists no column statements: fix the database, restart, and it lists the columns that still need a change.
 
 - PostgreSQL: an encoding other than `UTF8`. Create a database with `ENCODING 'UTF8'` and reload the data.
 - SQL Server: a default collation that is not UTF-8. ScalarDB sends text in the database's code page, so

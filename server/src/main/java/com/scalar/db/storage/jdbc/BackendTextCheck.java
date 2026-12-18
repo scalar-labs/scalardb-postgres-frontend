@@ -45,10 +45,14 @@ public final class BackendTextCheck {
     @Nullable String problem(Connection connection) throws SQLException;
   }
 
-  /** The problems, one sentence each, and how to fix them, one log line each. */
+  /**
+   * The problems, one sentence each; how to fix them, one log line each; and the tables that could
+   * not be read, each with why.
+   */
   public static final class Report {
     public final List<String> problems = new ArrayList<>();
     public final List<String> fixes = new ArrayList<>();
+    public final List<String> unchecked = new ArrayList<>();
   }
 
   /**
@@ -77,21 +81,38 @@ public final class BackendTextCheck {
         report.problems.add(problem);
         report.fixes.add("-- " + problem + ": the database itself must change, see " + GUIDE);
       }
-      for (Map.Entry<String, Map<String, TableMetadata>> namespace : tables.entrySet()) {
-        for (Map.Entry<String, TableMetadata> table : namespace.getValue().entrySet()) {
-          String ns = namespace.getKey();
-          String name = table.getKey();
-          Map<String, TextColumnCollation> collations =
-              engine.getTextColumnCollations(connection, ns, name);
-          List<String> warnings =
-              JdbcAdmin.buildImportTextColumnWarnings(
-                  ns + "." + name, table.getValue(), collations, engine);
-          if (warnings.isEmpty()) {
-            continue;
+      if (!report.problems.isEmpty()) {
+        // a database-wide encoding or character set flags every column too, and no column change
+        // fixes it: the columns are listed once the database is right
+        report.fixes.add(
+            "-- Fix the database first and restart: the frontend then lists the columns, if any,"
+                + " that still need a change");
+      } else {
+        for (Map.Entry<String, Map<String, TableMetadata>> namespace : tables.entrySet()) {
+          for (Map.Entry<String, TableMetadata> table : namespace.getValue().entrySet()) {
+            String ns = namespace.getKey();
+            String name = table.getKey();
+            try {
+              Map<String, TextColumnCollation> collations =
+                  engine.getTextColumnCollations(connection, ns, name);
+              List<String> warnings =
+                  JdbcAdmin.buildImportTextColumnWarnings(
+                      ns + "." + name, table.getValue(), collations, engine);
+              if (!warnings.isEmpty()) {
+                List<String> fixes =
+                    fixes(
+                        connection,
+                        engine,
+                        ns,
+                        name,
+                        offending(table.getValue(), collations, engine));
+                report.problems.addAll(warnings);
+                report.fixes.addAll(fixes);
+              }
+            } catch (SQLException | RuntimeException e) {
+              report.unchecked.add(ns + "." + name + ": " + e.getMessage());
+            }
           }
-          report.problems.addAll(warnings);
-          report.fixes.addAll(
-              fixes(connection, engine, ns, name, offending(table.getValue(), collations, engine)));
         }
       }
       String problem = more == null ? null : more.problem(connection);
@@ -155,7 +176,10 @@ public final class BackendTextCheck {
         fixes.add(
             "-- "
                 + (postgres
-                    ? "Locks " + fullName + " and rebuilds its indexes on these columns"
+                    ? "Locks "
+                        + fullName
+                        + " and rebuilds its indexes on these columns; drop and recreate any view"
+                        + " on them around it"
                     : "Copies " + fullName + " under a lock")
                 + "; other applications then see code point order too");
         fixes.add(alter(engine, namespace, table, definitions, postgres));
