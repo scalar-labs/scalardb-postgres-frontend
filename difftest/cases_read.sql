@@ -559,3 +559,5 @@ SELECT nth_value(x, 0) OVER () FROM (VALUES (1)) v(x);
 SELECT "E".* FROM emp AS "E" WHERE id <= 2 ORDER BY 1;
 -- @star_with_quoted_mixed_case_alias
 SELECT * FROM emp AS "E" JOIN dept AS "D" ON "D".id = "E".dept_id WHERE "E".id <= 2 ORDER BY 1;
+-- @unnamed_join_quoted_mixed_case_column
+SELECT ja."Id", jb."Id" AS "jbId", "X" FROM ((SELECT 1 AS "Id", 10 AS "X") ja JOIN (SELECT 10 AS y, 7 AS "Id") jb ON ja."X" = jb.y);
