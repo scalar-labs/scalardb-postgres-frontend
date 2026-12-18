@@ -33,10 +33,11 @@ public class MainTest {
         Main.refusal(java.util.Arrays.asList("a1", "a2", "a3", "a4", "a5", "a6", "a7"));
     assertThat(refusal)
         .contains("code point order")
-        .contains("a1. a2. a3. a4. a5. And 2 more. Correct these")
+        .contains("a1. a2. a3. a4. a5. And 2 more. The log above lists")
         .doesNotContain("a6")
         .contains("backend_collation_check=false");
-    assertThat(Main.refusal(java.util.Collections.singletonList("a1"))).contains("a1. Correct");
+    assertThat(Main.refusal(java.util.Collections.singletonList("a1")))
+        .contains("a1. The log above");
   }
 
   @Test

@@ -67,6 +67,52 @@ change, statements on other nodes use the old definition. Set the same value on 
 such as 1 second, makes changes visible quickly, as migration tools need, but makes every node read table
 metadata from the backing database more often: about three reads per table in use per expiry.
 
+## Starting with imported tables
+
+ScalarDB compares text in Unicode code point order. ScalarDB 3.20.2 and later declare a binary collation on
+every TEXT column that they create, so their tables match. A table imported into ScalarDB keeps its columns'
+collation, as does a table created before 3.20.2 or with `scalar.db.jdbc.column_collation.enabled=false`. Most
+databases' default collations order text differently, and on MySQL, MariaDB and SQL Server they also treat
+`a` and `A` as equal. The frontend refuses to start on such a column, because the database and ScalarDB would
+answer the same query differently (see [LIMITATIONS.md](../../LIMITATIONS.md)).
+
+When it refuses, the frontend logs at the `ERROR` level, for each problem, the statement or step that fixes
+it. It runs none of them. Before you run them, consider these effects:
+
+- Other applications that use the same tables then see code point order, and on MySQL, MariaDB and SQL Server
+  case-sensitive and accent-sensitive comparisons: `WHERE name = 'smith'` no longer finds `'Smith'`.
+- Changing a column takes a lock on the table for the duration. Run it in a maintenance window.
+- Converting to a binary collation never creates duplicate keys, because binary equality is stricter than
+  any other collation's. You can convert back with the same statement and the old collation.
+
+What to do, by database:
+
+| Database | What the log shows | Notes |
+|---|---|---|
+| PostgreSQL | `ALTER TABLE ... ALTER COLUMN ... TYPE <same type> COLLATE "C"` | Rebuilds the column's indexes. Fails if a view depends on the column: drop and recreate the view around it. |
+| MySQL, MariaDB | `ALTER TABLE ... MODIFY <column> <same type> CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin <same nullability>`; `utf8mb4_nopad_bin` on MariaDB | Copies the table. A `utf8mb3` key column longer than 768 characters exceeds the 3,072-byte index limit as `utf8mb4`. |
+| SQL Server | The collation to declare, `Latin1_General_100_BIN2_UTF8` | Drop the primary key, indexes and foreign keys on the column, run `ALTER TABLE ... ALTER COLUMN <column> <same type> COLLATE Latin1_General_100_BIN2_UTF8 <same nullability>`, and recreate them. |
+| Oracle | `-Duser.language=en` when a column follows the session's sort | The Oracle driver sets the session's `NLS_SORT` from the JVM's locale. Start the frontend with an English locale and the columns sort as `BINARY`, without a table change. A column declared with its own collation needs `MAX_STRING_SIZE=EXTENDED` and `ALTER TABLE ... MODIFY <column> COLLATE BINARY`. |
+| SQLite | The collation to declare, `BINARY` | SQLite cannot alter a column: create the table again with `COLLATE BINARY`, copy the rows, and rename it. |
+
+For a MySQL or MariaDB column the log marks as not plain, one with a default, a generation expression, a
+comment or an extra attribute, declare the collation by hand: `MODIFY` restates the whole column, and the
+frontend does not write one that could drop an attribute.
+
+Some problems are database-wide, and no table change fixes them:
+
+- PostgreSQL: an encoding other than `UTF8`. Create a database with `ENCODING 'UTF8'` and reload the data.
+- SQL Server: a default collation that is not UTF-8. ScalarDB sends text in the database's code page, so
+  characters outside it become `?` whatever the column's collation. Change it with `ALTER DATABASE ... COLLATE
+  Latin1_General_100_CI_AS_SC_UTF8`, which needs exclusive access to the database.
+- Oracle: a database character set other than `AL32UTF8`. Migrate the character set.
+- Db2: a database collation other than `IDENTITY`. Create the database again with `IDENTITY` and reload the
+  data.
+
+If you cannot change the tables yet, set `scalar.db.postgres.backend_collation_check=false`. The frontend then
+starts, and queries that compare text in those columns by range, by sort order or, on case-insensitive
+collations, by equality can return wrong results.
+
 ## Upgrading
 
 The first time that you enable the frontend, connect as a superuser once and run `CREATE FRONTEND METADATA
