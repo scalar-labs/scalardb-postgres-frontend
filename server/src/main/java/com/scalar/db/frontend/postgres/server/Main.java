@@ -134,6 +134,9 @@ public final class Main {
       logger.warn("Backend collation not checked: {}", e.getMessage());
       return; // ScalarDB reports a connection problem itself
     }
+    for (String table : report.unchecked) {
+      logger.warn("Backend collation not checked for {}", table);
+    }
     if (!report.problems.isEmpty()) {
       logger.error(
           "{} text collation problems keep the frontend from starting. These statements and steps"
@@ -145,7 +148,11 @@ public final class Main {
     }
   }
 
-  /** Every table ScalarDB has, by namespace, with its metadata. */
+  /**
+   * Every table ScalarDB has, by namespace, with its metadata. Virtual tables are left out: they
+   * are views, whose columns are their source tables', which are checked. A table that cannot be
+   * read is logged as not checked.
+   */
   private static Map<String, Map<String, TableMetadata>> tables(Properties properties)
       throws ExecutionException {
     Map<String, Map<String, TableMetadata>> tables = new TreeMap<>();
@@ -154,7 +161,16 @@ public final class Main {
       for (String namespace : admin.getNamespaceNames()) {
         Map<String, TableMetadata> metadata = new TreeMap<>();
         for (String table : admin.getNamespaceTableNames(namespace)) {
-          metadata.put(table, admin.getTableMetadata(namespace, table));
+          try {
+            TableMetadata tableMetadata = admin.getTableMetadata(namespace, table);
+            // null: dropped since it was listed
+            if (tableMetadata != null && !admin.getVirtualTableInfo(namespace, table).isPresent()) {
+              metadata.put(table, tableMetadata);
+            }
+          } catch (ExecutionException | RuntimeException e) {
+            logger.warn(
+                "Backend collation not checked for {}.{}: {}", namespace, table, e.getMessage());
+          }
         }
         tables.put(namespace, metadata);
       }
@@ -210,8 +226,11 @@ public final class Main {
                 || c.equals("POSIX")
                 || c.equalsIgnoreCase("C.UTF-8")
                 || c.equalsIgnoreCase("C.utf8")
-            // utf8mb4_bin pads spaces ('a' = 'a '), utf8mb4_0900_bin does not
-            : c.equalsIgnoreCase("utf8mb4_0900_bin") || c.equalsIgnoreCase("binary");
+            // utf8mb4_bin pads spaces ('a' = 'a '); utf8mb4_0900_bin (MySQL) and
+            // utf8mb4_nopad_bin (MariaDB) do not
+            : c.equalsIgnoreCase("utf8mb4_0900_bin")
+                || c.equalsIgnoreCase("utf8mb4_nopad_bin")
+                || c.equalsIgnoreCase("binary");
     if (bytewise) {
       return null;
     }
@@ -219,7 +238,9 @@ public final class Main {
         + (c.isEmpty() ? "unknown" : c)
         + ", which tables created with scalar.db.jdbc.column_collation.enabled=false get: create"
         + " the database with "
-        + (postgres ? "LC_COLLATE 'C' (TEMPLATE template0)" : "COLLATE utf8mb4_0900_bin")
+        + (postgres
+            ? "LC_COLLATE 'C' (TEMPLATE template0)"
+            : "COLLATE utf8mb4_0900_bin (utf8mb4_nopad_bin on MariaDB)")
         + ", or enable the column collation";
   }
 
