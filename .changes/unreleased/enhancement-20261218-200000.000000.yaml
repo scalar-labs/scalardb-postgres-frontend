@@ -1,0 +1,3 @@
+kind: enhancement
+body: 'An application that embeds the engine can serve its own pgJDBC connections in its own process, without a TCP port: `new PostgresServer(manager, admin)` opens no port, `InProcessSocketFactory.register(name, server)` makes it reachable, and a JDBC URL with `socketFactory=com.scalar.db.frontend.postgres.InProcessSocketFactory&inProcessServer=<name>` connects to it. Such sessions need no TLS; with an authenticator, they still log in with a password. See "In the same process" in `docs/user/clients.md`. ([#47](https://github.com/scalar-labs/scalardb-postgres-frontend/issues/47))'
+time: 2026-12-18T20:00:00.000000+09:00

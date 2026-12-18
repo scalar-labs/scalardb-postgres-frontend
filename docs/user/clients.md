@@ -20,6 +20,39 @@ For example, the JDBC URL for the namespace `sales` is the following:
 jdbc:postgresql://pg.example.com:5432/sales?sslmode=verify-full&sslrootcert=/path/to/ca.pem
 ```
 
+### In the same process
+
+A Java application that embeds the frontend's engine can serve its own pgJDBC connections in its own
+process, without opening a TCP port. No other process can then reach the engine, so the application needs
+no authentication or TLS between itself and the engine. Create the server without a port, register it under
+a name, and name it in the JDBC URL:
+
+```java
+PostgresServer server = new PostgresServer(transactionManager, transactionAdmin);
+server.configure(scalarDbProperties);
+InProcessSocketFactory.register("app", server);
+
+Connection connection = DriverManager.getConnection(
+    "jdbc:postgresql://localhost/sales"
+        + "?socketFactory=com.scalar.db.frontend.postgres.InProcessSocketFactory"
+        + "&inProcessServer=app",
+    "app_user", "");
+```
+
+The host and port in the URL are not used. Connection pools and frameworks such as Spring Data JDBC take
+the same URL. The following points apply to these sessions:
+
+- Without an authenticator, which is the case with ScalarDB itself rather than ScalarDB Cluster, every
+  session runs with the access of the ScalarDB user that the transaction manager is configured with. With
+  an authenticator that the application sets, sessions log in with a password, as over TCP, but TLS is not
+  required of them.
+- The sessions count against `scalar.db.postgres.max_connections`. Cancelling a statement and
+  `pg_stat_activity` work as over TCP; `pg_stat_activity` shows no client address, as PostgreSQL does
+  for a Unix-socket client.
+- `close()` on the server ends its sessions and its registration.
+
+A server created with a port, as the standalone server is, also accepts these sessions once registered.
+
 ## Tested clients
 
 The following drivers, ORMs and tools have been tested against the frontend. Each driver ran a typical
