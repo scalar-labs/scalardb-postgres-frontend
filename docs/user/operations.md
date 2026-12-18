@@ -97,7 +97,9 @@ What to do, by database:
 
 For a MySQL or MariaDB column the log marks as not plain, one with a default, a generation expression, a
 comment or an extra attribute, declare the collation by hand: `MODIFY` restates the whole column, and the
-frontend does not write one that could drop an attribute.
+frontend does not write one that could drop an attribute. The same holds on any database for a namespace,
+table or column whose name has characters other than letters, digits, `_` and `$`: write that statement by
+hand, quoting the name as the database requires.
 
 Some problems are database-wide, and no table change fixes them:
 
