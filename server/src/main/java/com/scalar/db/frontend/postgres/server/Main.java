@@ -114,18 +114,16 @@ public final class Main {
     String storage = properties.getProperty("scalar.db.storage", "").trim();
     if (!"jdbc".equalsIgnoreCase(storage)) {
       // ponytail: multi-storage's JDBC storages too, if anyone backs the frontend with it
-      logger.info(
-          "Backend collation not checked: only the JDBC storage is, not {}",
-          storage.isEmpty() ? "an unset scalar.db.storage" : storage);
+      logger.info("Backend collation not checked: only the JDBC storage is (scalar.db.storage)");
       return;
     }
-    List<String> problems;
+    BackendTextCheck.Report report;
     try {
       boolean columnCollations =
           new JdbcConfig(new DatabaseConfig(properties)).isColumnCollationEnabled();
       String url = properties.getProperty("scalar.db.contact_points", "").trim();
-      problems =
-          BackendTextCheck.problems(
+      report =
+          BackendTextCheck.check(
               properties,
               tables(properties),
               columnCollations ? null : c -> databaseDefaultProblem(url, c));
@@ -136,8 +134,14 @@ public final class Main {
       logger.warn("Backend collation not checked: {}", e.getMessage());
       return; // ScalarDB reports a connection problem itself
     }
-    if (!problems.isEmpty()) {
-      throw new IllegalStateException(refusal(problems));
+    if (!report.problems.isEmpty()) {
+      logger.error(
+          "{} text collation problems keep the frontend from starting. These statements and steps"
+              + " fix them; the frontend runs none of them (see {}):\n{}",
+          report.problems.size(),
+          BackendTextCheck.GUIDE,
+          String.join("\n", report.fixes));
+      throw new IllegalStateException(refusal(report.problems));
     }
   }
 
@@ -168,9 +172,10 @@ public final class Main {
         + " could answer differently depending on its plan. "
         + String.join(". ", problems.subList(0, shown))
         + (problems.size() > shown ? ". And " + (problems.size() - shown) + " more" : "")
-        + ". Correct these, or set"
-        + " scalar.db.postgres.backend_collation_check=false to accept the difference"
-        + " (LIMITATIONS.md)";
+        + ". The log above lists the statements that fix them, and "
+        + BackendTextCheck.GUIDE
+        + " explains each. Or set scalar.db.postgres.backend_collation_check=false to accept"
+        + " the difference (LIMITATIONS.md)";
   }
 
   /**
