@@ -602,6 +602,24 @@ public class ColumnMapTest {
   }
 
   @Test
+  public void createIndex_OnAMissingTableOrColumn_ShouldReportItAsPostgresDoes() throws Exception {
+    assertThat(state(() -> ddl("CREATE INDEX i ON missing (k)"))).isEqualTo("42P01");
+    assertThat(state(() -> ddl("CREATE INDEX i ON e (missing)"))).isEqualTo("42703");
+    verify(admin, never()).createIndex(any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void createIndex_OnAColumnAddedElsewhere_ShouldNotTrustTheSessionsCache()
+      throws Exception {
+    parser.parse("SELECT * FROM e WHERE k = 'a' AND c = 'x'"); // caches e's columns
+    // another process adds a column: ScalarDB has it, this session's cache does not yet
+    when(admin.getTableMetadata(NS, "e"))
+        .thenReturn(TableMetadata.newBuilder(STORED).addColumn("added", DataType.INT).build());
+    ddl("CREATE INDEX i ON e (added)");
+    verify(admin).createIndex(NS, "e", "added", false);
+  }
+
+  @Test
   public void setupCommand_ShouldCreateTheTableAndReportOnlyTheTag() throws Exception {
     Plan plan = parser.parse("create frontend metadata tables if not exists");
     assertThat(plan.getOutputColumns()).isEmpty(); // no authentication: no properties to print

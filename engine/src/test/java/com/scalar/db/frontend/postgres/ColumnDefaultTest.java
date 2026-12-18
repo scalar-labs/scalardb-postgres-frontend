@@ -181,6 +181,8 @@ public class ColumnDefaultTest {
     assertThat(failure("INSERT INTO hist VALUES (1, now(), true)")).isEqualTo("0A000");
     assertThat(failure("SELECT * FROM hist")).isEqualTo("0A000");
     assertThat(failure(other, "SELECT * FROM hist")).isEqualTo("42P01");
+    assertThat(failure("CREATE INDEX i ON hist (ok)")).isEqualTo("0A000");
+    assertThat(failure(other, "CREATE INDEX i ON hist (ok)")).isEqualTo("42P01");
 
     parser
         .parse("ALTER TABLE \"ns\".\"hist\" ADD CONSTRAINT \"hist_pk\" PRIMARY KEY (\"rank\")")
