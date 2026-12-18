@@ -111,4 +111,53 @@ public class InProcessSocketTest {
     assertThat(writer.isAlive()).isFalse();
     assertThat(pipe.available()).isEqualTo(InProcessSocket.Pipe.MAX_BUFFER - 10 + 1);
   }
+
+  @Test
+  public void read_ThatEmptiesAGrownBuffer_ShouldShrinkItBack() throws Exception {
+    InProcessSocket.Pipe pipe = new InProcessSocket.Pipe(false);
+    pipe.write(new byte[1 << 20], 0, 1 << 20);
+    assertThat(pipe.capacity()).isEqualTo(1 << 20);
+    byte[] into = new byte[1 << 20];
+    for (int n = 0; n < into.length; ) {
+      n += pipe.read(into, n, into.length - n, 0);
+    }
+    assertThat(pipe.capacity()).isEqualTo(InProcessSocket.Pipe.INITIAL_BUFFER);
+    pipe.write(new byte[] {5}, 0, 1);
+    byte[] one = new byte[1];
+    assertThat(pipe.read(one, 0, 1, 0)).isEqualTo(1);
+    assertThat(one[0]).isEqualTo((byte) 5);
+  }
+
+  @Test
+  public void socket_ShouldOpenNoFileDescriptor() throws Exception {
+    java.lang.management.OperatingSystemMXBean os =
+        java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        os instanceof com.sun.management.UnixOperatingSystemMXBean);
+    com.sun.management.UnixOperatingSystemMXBean unix =
+        (com.sun.management.UnixOperatingSystemMXBean) os;
+    long before = unix.getOpenFileDescriptorCount();
+    for (int i = 0; i < 200; i++) {
+      InProcessSocket[] pair = InProcessSocket.pair();
+      // what pgJDBC and the server ask of a socket
+      for (InProcessSocket socket : pair) {
+        socket.setTcpNoDelay(true);
+        socket.setKeepAlive(true);
+        socket.setSoTimeout(10);
+        socket.getSendBufferSize();
+        socket.getReceiveBufferSize();
+        socket.setSendBufferSize(1 << 16);
+        socket.setReceiveBufferSize(1 << 16);
+        socket.getSoLinger();
+        socket.getLocalAddress();
+        socket.getLocalPort();
+        socket.getRemoteSocketAddress();
+        socket.getOption(java.net.StandardSocketOptions.SO_RCVBUF);
+      }
+      pair[0].close();
+      pair[1].close();
+    }
+    // a little room for what the JVM opens meanwhile; a leak would be 200 or 400
+    assertThat(unix.getOpenFileDescriptorCount()).isLessThan(before + 20);
+  }
 }
