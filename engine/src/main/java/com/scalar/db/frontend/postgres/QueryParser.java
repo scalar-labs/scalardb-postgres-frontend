@@ -2964,10 +2964,16 @@ class QueryParser {
     Plan plan =
         Plan.ddl(
             () -> {
-              ColumnMap map = columnMap(namespace, name);
-              if (map != null && map.metadata().getColumnNames().contains(column)) {
-                map.type(column).checkKeyable(column, maxScaledPrecision);
+              // as PostgreSQL reports them, before ScalarDB refuses either as an argument (42601);
+              // from ScalarDB now, as a column another process added may not be in the cache yet
+              ColumnMap map = freshColumnMap(namespace, name);
+              if (map == null) {
+                throw new PgException.Argument("42P01", "relation \"" + name + "\" does not exist");
               }
+              if (!map.metadata().getColumnNames().contains(column)) {
+                throw new PgException.Argument("42703", "column \"" + column + "\" does not exist");
+              }
+              map.type(column).checkKeyable(column, maxScaledPrecision);
               admin.createIndex(namespace, name, column, false);
               if (given != null && !given.equals(generated)) {
                 INDEX_NAMES.put(namespace + "." + given, new String[] {name, column});
