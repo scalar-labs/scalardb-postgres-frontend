@@ -493,11 +493,14 @@ public final class PostgresServer implements AutoCloseable {
 
   /** Serves {@code socket} on a thread of its own, or refuses it over the cap on sessions. */
   private void accept(Socket socket) throws IOException {
-    if (sessions.size() >= maxConnections) {
+    boolean admitted;
+    synchronized (sessions) { // one step, as connect() runs it on any thread of the application
+      admitted = sessions.size() < maxConnections && sessions.add(socket);
+    }
+    if (!admitted) {
       refuse(socket);
       return;
     }
-    sessions.add(socket);
     if (closed) { // close() may have ended the sessions before this one was added
       sessions.remove(socket);
       socket.close();

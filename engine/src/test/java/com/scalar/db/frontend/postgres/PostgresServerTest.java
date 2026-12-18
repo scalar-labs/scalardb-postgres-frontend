@@ -953,6 +953,73 @@ public class PostgresServerTest {
   }
 
   @Test
+  public void inProcess_ConcurrentConnects_ShouldKeepToTheCap() throws Exception {
+    PostgresServer local = new PostgresServer(manager, admin);
+    local.maxConnections = 5;
+    int clients = 40;
+    java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(clients);
+    try {
+      List<java.util.concurrent.Future<java.net.Socket>> sockets = new java.util.ArrayList<>();
+      for (int i = 0; i < clients; i++) {
+        sockets.add(
+            pool.submit(
+                () -> {
+                  go.await();
+                  return local.connect();
+                }));
+      }
+      go.countDown();
+      int admitted = 0;
+      for (java.util.concurrent.Future<java.net.Socket> future : sockets) {
+        java.net.Socket socket = future.get();
+        socket.setSoTimeout(200);
+        try {
+          // a refused one reads the 53300 ErrorResponse; an admitted one waits for its startup
+          assertThat(socket.getInputStream().read()).isEqualTo('E');
+        } catch (java.net.SocketTimeoutException e) {
+          admitted++;
+        }
+      }
+      assertThat(admitted).isEqualTo(5);
+    } finally {
+      pool.shutdownNow();
+      local.close();
+    }
+  }
+
+  @Test
+  public void inProcess_BatchReturningRows_ShouldNotDeadlock() throws Exception {
+    PostgresServer local = new PostgresServer(manager, admin);
+    InProcessSocketFactory.register("batch", local);
+    Properties properties = new Properties();
+    properties.setProperty("user", "test");
+    String name = String.join("", java.util.Collections.nCopies(1000, "x"));
+    try (Connection connection = connectInProcess("batch", properties);
+        PreparedStatement statement =
+            connection.prepareStatement(
+                "INSERT INTO t (id, name) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+      // pgJDBC sends the whole batch before it reads the returned rows: about 300 KB each way
+      for (int i = 0; i < 300; i++) {
+        statement.setInt(1, 100 + i);
+        statement.setString(2, name);
+        statement.addBatch();
+      }
+      assertThat(statement.executeBatch()).hasSize(300);
+      int rows = 0;
+      try (ResultSet keys = statement.getGeneratedKeys()) {
+        while (keys.next()) {
+          rows++;
+        }
+      }
+      assertThat(rows).isEqualTo(300);
+    } finally {
+      local.close();
+    }
+  }
+
+  @Test
   public void inProcess_WithAnAuthenticator_ShouldAskForThePasswordButNotTls() throws Exception {
     PostgresServer local = new PostgresServer(manager, admin);
     local.loginFailureDelayMillis = 0;

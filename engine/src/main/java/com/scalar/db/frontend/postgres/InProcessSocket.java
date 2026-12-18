@@ -3,7 +3,6 @@ package com.scalar.db.frontend.postgres;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -15,9 +14,10 @@ import javax.annotation.Nullable;
 /**
  * One end of a connected pair of sockets that exchange bytes in memory, for a session served in the
  * same process (#47): no port, no file, no TLS. Reads honor {@link #setSoTimeout}, as pgJDBC needs
- * to poll for notifications; the TCP options are accepted and ignored. Closing either end ends both
- * directions: the peer reads what was already sent, then the end of the stream, and what it writes
- * is dropped.
+ * to poll for notifications; the TCP options are accepted and ignored, and so are interrupts, as by
+ * a TCP socket. Closing either end ends both directions: the peer reads what was already sent, then
+ * the end of the stream; what the client end then writes is dropped, and what the server end writes
+ * fails, see {@link Pipe#Pipe}.
  */
 final class InProcessSocket extends Socket {
   private final Pipe in;
@@ -77,8 +77,8 @@ final class InProcessSocket extends Socket {
 
   /** A connected pair: what one end writes, the other reads. */
   static InProcessSocket[] pair() {
-    Pipe toServer = new Pipe();
-    Pipe toClient = new Pipe();
+    Pipe toServer = new Pipe(true);
+    Pipe toClient = new Pipe(false);
     return new InProcessSocket[] {
       new InProcessSocket(toClient, toServer), new InProcessSocket(toServer, toClient)
     };
@@ -188,68 +188,117 @@ final class InProcessSocket extends Socket {
     return "InProcessSocket[closed=" + closed + "]";
   }
 
-  /** Bytes one way, through a bounded buffer. */
+  /** Bytes one way, through a buffer that grows up to {@link #MAX_BUFFER}. */
   static final class Pipe {
-    private final byte[] buffer = new byte[64 * 1024];
+    /**
+     * Bytes a direction holds before its writer waits: about what a loopback TCP connection's
+     * buffers hold, as pgJDBC sends a batch before it reads the replies and relies on them.
+     */
+    static final int MAX_BUFFER = 4 << 20;
+
+    private final boolean dropAfterReaderClosed;
+    private byte[] buffer = new byte[64 * 1024]; // grows while full, so an idle session stays small
     private int head; // the next byte to read
     private int count;
     private boolean readerClosed; // the reading end closed its socket
     private boolean writerClosed; // the writing end closed its socket
 
+    /**
+     * @param dropAfterReaderClosed whether a write after the reader closed is dropped, so that the
+     *     writer goes on to read what the reader sent before it closed (the client end, which then
+     *     reads a refusal), rather than failing as a TCP write to a closed peer soon does (the
+     *     server end, whose session then ends)
+     */
+    Pipe(boolean dropAfterReaderClosed) {
+      this.dropAfterReaderClosed = dropAfterReaderClosed;
+    }
+
     synchronized int read(byte[] b, int off, int len, int timeoutMillis) throws IOException {
       if (len == 0) {
         return 0;
       }
-      long deadline = timeoutMillis > 0 ? System.nanoTime() + timeoutMillis * 1_000_000L : 0;
-      while (count == 0) {
+      boolean interrupted = false;
+      try {
+        long deadline = timeoutMillis > 0 ? System.nanoTime() + timeoutMillis * 1_000_000L : 0;
+        while (count == 0) {
+          if (readerClosed) {
+            throw new SocketException("Socket is closed");
+          }
+          if (writerClosed) {
+            return -1;
+          }
+          long waitMillis = 0;
+          if (deadline != 0) {
+            waitMillis = (deadline - System.nanoTime()) / 1_000_000L;
+            if (waitMillis <= 0) {
+              throw new SocketTimeoutException("Read timed out");
+            }
+          }
+          interrupted |= await(waitMillis);
+        }
         if (readerClosed) {
           throw new SocketException("Socket is closed");
         }
-        if (writerClosed) {
-          return -1;
+        int n = Math.min(len, Math.min(count, buffer.length - head));
+        System.arraycopy(buffer, head, b, off, n);
+        head = (head + n) % buffer.length;
+        count -= n;
+        notifyAll();
+        return n;
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
         }
-        long waitMillis = 0;
-        if (deadline != 0) {
-          waitMillis = (deadline - System.nanoTime()) / 1_000_000L;
-          if (waitMillis <= 0) {
-            throw new SocketTimeoutException("Read timed out");
-          }
-        }
-        await(waitMillis);
       }
-      if (readerClosed) {
-        throw new SocketException("Socket is closed");
-      }
-      int n = Math.min(len, Math.min(count, buffer.length - head));
-      System.arraycopy(buffer, head, b, off, n);
-      head = (head + n) % buffer.length;
-      count -= n;
-      notifyAll();
-      return n;
     }
 
     synchronized void write(byte[] b, int off, int len) throws IOException {
-      while (len > 0) {
-        if (writerClosed) {
-          throw new SocketException("Socket is closed");
+      boolean interrupted = false;
+      try {
+        while (len > 0) {
+          if (writerClosed) {
+            throw new SocketException("Socket is closed");
+          }
+          if (readerClosed) {
+            if (dropAfterReaderClosed) {
+              return;
+            }
+            throw new SocketException("Broken pipe");
+          }
+          if (count == buffer.length) {
+            if (buffer.length < MAX_BUFFER) {
+              grow();
+            } else {
+              interrupted |= await(0);
+              continue;
+            }
+          }
+          int tail = (head + count) % buffer.length;
+          int n = Math.min(len, Math.min(buffer.length - count, buffer.length - tail));
+          System.arraycopy(b, off, buffer, tail, n);
+          count += n;
+          off += n;
+          len -= n;
+          notifyAll();
         }
-        if (readerClosed) {
-          // dropped, as a TCP write to a closed peer is: the writer then reads what the peer sent
-          // before it closed, such as a refusal, and the end of the stream
-          return;
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
         }
-        if (count == buffer.length) {
-          await(0);
-          continue;
-        }
-        int tail = (head + count) % buffer.length;
-        int n = Math.min(len, Math.min(buffer.length - count, buffer.length - tail));
-        System.arraycopy(b, off, buffer, tail, n);
-        count += n;
-        off += n;
-        len -= n;
-        notifyAll();
       }
+    }
+
+    private void grow() {
+      byte[] larger = new byte[Math.min(MAX_BUFFER, buffer.length * 2)];
+      int first = Math.min(count, buffer.length - head);
+      System.arraycopy(buffer, head, larger, 0, first);
+      System.arraycopy(buffer, 0, larger, first, count - first);
+      buffer = larger;
+      head = 0;
+    }
+
+    synchronized int capacity() {
+      return buffer.length;
     }
 
     synchronized int available() {
@@ -265,12 +314,18 @@ final class InProcessSocket extends Socket {
       notifyAll();
     }
 
-    private void await(long millis) throws InterruptedIOException {
+    /**
+     * Waits for the other end, through interrupts as blocking socket I/O does: an interrupt must
+     * not break a connection in the middle of a message. Closing either end still wakes it.
+     *
+     * @return whether the thread was interrupted, for the caller to set the flag again
+     */
+    private boolean await(long millis) {
       try {
         wait(millis);
+        return false;
       } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new InterruptedIOException("Interrupted");
+        return true;
       }
     }
   }
