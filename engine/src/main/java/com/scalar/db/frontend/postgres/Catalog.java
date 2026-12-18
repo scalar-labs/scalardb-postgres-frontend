@@ -1975,7 +1975,7 @@ final class Catalog {
         new java.util.concurrent.atomic.AtomicBoolean(); // a CancelRequest sets it
     final String database;
     final String user;
-    final String clientAddr;
+    @Nullable final String clientAddr; // null in-process
     final long clientPort;
     final java.time.Instant backendStart = java.time.Instant.now();
     volatile String applicationName = "";
@@ -1985,13 +1985,19 @@ final class Catalog {
     @Nullable volatile java.time.Instant queryStart;
     volatile java.time.Instant stateChange = backendStart;
 
-    Activity(int pid, int secret, String database, String user, java.net.InetSocketAddress client) {
+    Activity(
+        int pid,
+        int secret,
+        String database,
+        String user,
+        @Nullable java.net.InetSocketAddress client) {
       this.pid = pid;
       this.secret = secret;
       this.database = database;
       this.user = user;
-      this.clientAddr = inetText(client.getAddress());
-      this.clientPort = client.getPort();
+      // none in-process: null and -1, as PostgreSQL shows a Unix-socket client
+      this.clientAddr = client == null ? null : inetText(client.getAddress());
+      this.clientPort = client == null ? -1 : client.getPort();
     }
 
     /** A query starts: active, in a transaction of its own unless one is open. */

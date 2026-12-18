@@ -877,6 +877,104 @@ public class PostgresServerTest {
     }
   }
 
+  private static Connection connectInProcess(String server, Properties properties)
+      throws SQLException {
+    return DriverManager.getConnection(
+        "jdbc:postgresql://localhost/ns?socketFactory="
+            + InProcessSocketFactory.class.getName()
+            + "&inProcessServer="
+            + server,
+        properties);
+  }
+
+  @Test
+  public void inProcess_ShouldServeSessionsWithoutAPort() throws Exception {
+    PostgresServer local = new PostgresServer(manager, admin);
+    assertThat(local.getPort()).isEqualTo(-1);
+    assertThatThrownBy(local::start).isInstanceOf(IllegalStateException.class);
+    InProcessSocketFactory.register("local", local);
+    local.maxConnections = 2;
+    Properties properties = new Properties();
+    properties.setProperty("user", "test");
+    QueryParser.setMaxRowsInMemory(Integer.MAX_VALUE);
+    try (Connection connection = connectInProcess("local", properties);
+        Statement statement = connection.createStatement()) {
+      try (ResultSet rs = statement.executeQuery("SELECT id, name FROM t ORDER BY id")) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getString(2)).isEqualTo("a");
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.next()).isFalse();
+      }
+      int pid = connection.unwrap(org.postgresql.PGConnection.class).getBackendPID();
+      // no network: no client address, as PostgreSQL shows a Unix-socket client
+      try (ResultSet rs =
+          statement.executeQuery(
+              "SELECT client_addr IS NULL, client_port FROM pg_stat_activity WHERE pid = " + pid)) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getBoolean(1)).isTrue();
+        assertThat(rs.getInt(2)).isEqualTo(-1);
+      }
+      // pgJDBC cancels through a second connection from the same factory
+      Thread canceller =
+          new Thread(
+              () -> {
+                try {
+                  Thread.sleep(200);
+                  statement.cancel();
+                } catch (Exception e) {
+                  throw new IllegalStateException(e);
+                }
+              });
+      canceller.start();
+      assertSqlState(
+          statement,
+          "SELECT count(*) FROM generate_series(1, 1000) a, generate_series(1, 1000) b,"
+              + " generate_series(1, 1000) c",
+          "57014");
+      canceller.join();
+      try (Connection second = connectInProcess("local", properties)) {
+        // over the cap, as over TCP
+        assertThatThrownBy(() -> connectInProcess("local", properties))
+            .isInstanceOfSatisfying(
+                SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("53300"));
+        second.createStatement().execute("SELECT 1");
+      }
+      local.close();
+      // closing the server ends its sessions and its registration
+      assertThatThrownBy(() -> statement.executeQuery("SELECT 1")).isInstanceOf(SQLException.class);
+      assertThatThrownBy(() -> connectInProcess("local", properties))
+          .isInstanceOf(SQLException.class)
+          .hasStackTraceContaining("No PostgresServer is registered as local");
+      assertThatThrownBy(local::connect).isInstanceOf(java.net.SocketException.class);
+    } finally {
+      QueryParser.setMaxRowsInMemory(1_000_000);
+      local.close();
+    }
+  }
+
+  @Test
+  public void inProcess_WithAnAuthenticator_ShouldAskForThePasswordButNotTls() throws Exception {
+    PostgresServer local = new PostgresServer(manager, admin);
+    local.loginFailureDelayMillis = 0;
+    local.setAuthenticator(this::stubAuthenticate); // TLS is now required of TCP clients
+    InProcessSocketFactory.register("authenticated", local);
+    try {
+      Properties properties = new Properties();
+      properties.setProperty("user", "alice");
+      properties.setProperty("password", "nope");
+      assertThatThrownBy(() -> connectInProcess("authenticated", properties))
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("28P01"));
+      properties.setProperty("password", "secret");
+      try (Connection connection = connectInProcess("authenticated", properties)) {
+        connection.createStatement().execute("SELECT 1");
+        assertThat(lastKind).isEqualTo(Authenticator.Secret.PASSWORD);
+      }
+    } finally {
+      local.close();
+    }
+  }
+
   @Test
   public void pgStatActivity_ShouldListTheSessionsByTheirBackendPids() throws Exception {
     int other;
