@@ -3,7 +3,7 @@
 Every driver tested works, and every ORM tested works once the application supplies primary keys. The limits
 below apply to all of them. For the user-facing version, see [Clients and tools](../docs/user/clients.md).
 
-Results are from the runs on 2026-11-10 against 9d61fe0, and the .NET run on 2026-12-11 against 9c54f13;
+Results are from the runs on 2026-11-10 against 9d61fe0, and the .NET run on 2026-12-21 against a7cf177;
 each script prints `ok` or `FAIL` per step.
 
 ## Drivers
@@ -27,7 +27,7 @@ each script prints `ok` or `FAIL` per step.
 | Spring Data JDBC | 3.5.5 | `save` with a null id fails. Insert with `JdbcAggregateTemplate.insert` and an assigned id, as `save` with an id updates. | not used (DDL by hand) | |
 | Spring Data JPA (Hibernate) | 3.5.5 (6.6.33) | `IDENTITY` and `SEQUENCE` (the default) fail. Assign the id, or use `GenerationType.UUID`. | `ddl-auto=update` creates tables | A `uuid` column created by a frontend before #34 is reported as `text`, so each start re-issues an `ALTER` that fails and is logged; tables created since report `uuid`. |
 | MyBatis | 3.5.19 | You write the INSERT. `useGeneratedKeys` works when the id is supplied. | not used (DDL by hand) | |
-| Entity Framework Core | 10.0 (Npgsql provider 10.0.4) | An `int` key (an identity column) fails. A `Guid` key works: EF Core generates it. | `CreateTables` creates tables. `EnsureCreated` creates nothing when the database already has a table, as against PostgreSQL. | `ExecuteUpdate` and `ExecuteDelete` with a filter on anything but the key fail when the key column's name isn't lower case, which EF Core's default naming (`"Id"`) makes it (#45). Default timestamps fail; declare `HasPrecision(3)`. |
+| Entity Framework Core | 10.0 (Npgsql provider 10.0.4) | An `int` key (an identity column) fails. A `Guid` key works: EF Core generates it. | `CreateTables` creates tables. `EnsureCreated` creates nothing when the database already has a table, as against PostgreSQL. | Default timestamps fail; declare `HasPrecision(3)`. |
 
 ## Limits every stack hits
 
@@ -77,8 +77,7 @@ gem install pg activerecord && ruby ruby/test_rb.rb
 
 The steps that fail on purpose, to show a limit: SQLAlchemy `create_all + insert`, Sequelize
 `transaction` and EF Core `transaction: insert, then query` (DB-CORE-10106), each ORM's default-id step,
-ActiveRecord's and EF Core's default-precision timestamps, and the Java steps named after a limit. EF Core's
-`ExecuteUpdate` and `ExecuteDelete` fail because of #45.
+ActiveRecord's and EF Core's default-precision timestamps, and the Java steps named after a limit.
 
 ## Findings log
 
@@ -127,3 +126,7 @@ connection, and with automatic preparation that recurred every few uses. A `uuid
 kept Npgsql from reading it as `Guid`, and EF Core from reading `Guid` properties, until #34; code that worked
 around it with `GetString()` now gets `InvalidCastException`, as against PostgreSQL. EF Core quotes the
 property names it uses as column names, which led to #45.
+
+2026-12-21. With #45 fixed, EF Core's `ExecuteUpdate` and `ExecuteDelete` work with the default naming, which
+quotes the key column as `"Id"`, and both steps now check that they change one row. The .NET run, rerun
+against a7cf177, has 22 steps ok and 3 FAIL, all on purpose; against 9c54f13 it had 20 ok and 5 FAIL.

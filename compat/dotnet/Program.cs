@@ -225,16 +225,18 @@ await Step("ef update", async () =>
     await db.SaveChangesAsync();
     return await db.Widgets.Where(x => x.Id == g1).Select(x => x.Price).SingleAsync();
 });
-// These two fail while #45 is open: the default naming quotes the key column as "Id".
+// Regression coverage for #45: EF Core quotes the mixed-case key column as "Id".
 await Step("ef ExecuteUpdate", async () =>
 {
     await using var db = new CompatContext(options);
-    return await db.Widgets.Where(w => w.Name == "b").ExecuteUpdateAsync(s => s.SetProperty(w => w.Active, true));
+    var n = await db.Widgets.Where(w => w.Name == "b").ExecuteUpdateAsync(s => s.SetProperty(w => w.Active, true));
+    return n == 1 ? n : throw new Exception($"{n} rows updated, expected 1");
 });
 await Step("ef ExecuteDelete", async () =>
 {
     await using var db = new CompatContext(options);
-    return await db.Widgets.Where(w => w.Name == "b").ExecuteDeleteAsync();
+    var n = await db.Widgets.Where(w => w.Name == "b").ExecuteDeleteAsync();
+    return n == 1 ? n : throw new Exception($"{n} rows deleted, expected 1");
 });
 await Step("ef transaction", async () =>
 {
