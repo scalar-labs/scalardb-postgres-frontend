@@ -115,4 +115,4 @@ as before the change, which still re-issued it on the second start).
 2026-12-22. With #52, `DB-CORE-10106` arrives with SQLSTATE `0A000` (feature_not_supported) instead of
 `42601`, so psycopg raises it as `FeatureNotSupported` rather than `SyntaxError`, and SQLAlchemy wraps it in
 `NotSupportedError` rather than `ProgrammingError`. The scan itself still fails: rerun against a7cf177 with
-psycopg 3.3.10, the Python steps have the same 14 ok and 2 FAIL as against 9c54f13.
+psycopg 3.3.10 and SQLAlchemy 2.1.10, the Python steps have the same 14 ok and 2 FAIL as against 9c54f13.
