@@ -256,7 +256,8 @@ await Step("ef rollback", async () =>
         await db.SaveChangesAsync();
         await tx.RollbackAsync();
     }
-    return await db.Widgets.CountAsync(w => w.Name == "d");
+    var n = await db.Widgets.CountAsync(w => w.Name == "d");
+    return n == 0 ? n : throw new Exception($"{n} rows after the rollback, expected 0");
 });
 // The steps below show a limit and fail on purpose.
 await Step("ef transaction: insert, then query", async () =>
