@@ -107,8 +107,8 @@ Check these before you import:
   run in PostgreSQL, rounds the stored values and those that other applications write later. It discards the
   microseconds and locks the table while it runs.
 - **Lengths and ranges.** The frontend does not check the `n` of `varchar(n)` or the range of `smallint`. The
-  database still does, so the write fails there, with SQLSTATE `40003` and the database's message instead of
-  `22001` or `22003`.
+  database still does, so the write fails there, with the database's own SQLSTATE and message. Inside `BEGIN`,
+  that is at `COMMIT`, not at the statement.
 - **`char(n)`.** Clients see `text`, so the padding spaces appear in results and count in comparisons:
   in a `char(5)` column holding `ab`, `SELECT c = 'ab'` is false.
 
