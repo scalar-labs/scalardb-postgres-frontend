@@ -69,6 +69,51 @@ metadata from the backing database more often: about three reads per table in us
 
 ## Starting with imported tables
 
+### Data types
+
+An import gives each column a ScalarDB type, and the frontend shows that type, not the one the backing
+database declares. It keeps declarations such as `varchar(20)` only for columns created through the frontend
+([type-encoding.md](../type-encoding.md)). `CREATE FRONTEND METADATA TABLES` does not add them for imported
+columns, and `ALTER COLUMN ... TYPE` is refused. Columns that you add to an imported table through the frontend
+do keep their declared types.
+
+For tables imported from PostgreSQL:
+
+| Column in the database | Clients see |
+|---|---|
+| `smallint`, `integer` | `integer` |
+| `bigint` | `bigint` |
+| `real`, `double precision` | the same |
+| `char(n)`, `varchar(n)`, `text` | `text` |
+| `boolean`, `bytea`, `date`, `time` | the same |
+| `timestamp(p)`, `timestamptz(p)` | `timestamp`, `timestamptz` |
+| `numeric`, `uuid`, `json`, `jsonb`, `timetz`, arrays | ScalarDB refuses to import the table |
+
+Other databases have their own mappings. On Oracle, for example, `NUMBER(p,s)` with a scale and up to 18 digits
+is imported as DOUBLE, so clients see `double precision` and arithmetic on it is not exact.
+
+Check these before you import:
+
+- **Timestamps finer than a millisecond.** The import succeeds, but every query that reads such a value fails
+  (`DB-CORE-10161`, or `DB-CORE-10163` for `timestamptz`), because ScalarDB keeps milliseconds: one such row
+  fails a scan of the whole table. PostgreSQL's `now()` normally produces microseconds. This finds the affected
+  rows:
+
+  ```sql
+  SELECT count(*) FROM orders WHERE created_at <> date_trunc('milliseconds', created_at);
+  ```
+
+  `ALTER TABLE orders ALTER COLUMN created_at TYPE timestamp(3)` (`timestamptz(3)` for a `timestamptz` column),
+  run in PostgreSQL, rounds the stored values and those that other applications write later. It discards the
+  microseconds and locks the table while it runs.
+- **Lengths and ranges.** The frontend does not check the `n` of `varchar(n)` or the range of `smallint`. The
+  database still does, so the write fails there, with SQLSTATE `40003` and the database's message instead of
+  `22001` or `22003`.
+- **`char(n)`.** Clients see `text`, so the padding spaces appear in results and count in comparisons:
+  in a `char(5)` column holding `ab`, `SELECT c = 'ab'` is false.
+
+### Text collation
+
 ScalarDB compares text in Unicode code point order. ScalarDB 3.20.2 and later declare a binary collation on
 every TEXT column that they create, so their tables match. A table imported into ScalarDB keeps its columns'
 collation, as does a table created before 3.20.2 or with `scalar.db.jdbc.column_collation.enabled=false`. Most
