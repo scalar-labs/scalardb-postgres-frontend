@@ -46,6 +46,8 @@
       <Bug pattern="EI_EXPOSE_REP"/>
       <!-- Tests send SQL they build themselves to the server under test -->
       <Bug pattern="SQL_INJECTION_JDBC"/>
+      <!-- Tests log in with stub credentials -->
+      <Bug pattern="HARD_CODE_PASSWORD"/>
     </Or>
   </Match>
 </FindBugsFilter>

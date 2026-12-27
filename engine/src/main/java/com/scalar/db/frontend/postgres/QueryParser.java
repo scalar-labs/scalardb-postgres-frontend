@@ -42,6 +42,7 @@ import com.scalar.db.io.TextColumn;
 import com.scalar.db.io.TimeColumn;
 import com.scalar.db.io.TimestampColumn;
 import com.scalar.db.io.TimestampTZColumn;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -4209,7 +4210,13 @@ class QueryParser {
   private Map<String, WithItem<?>> views = Collections.emptyMap();
 
   private Map<String, Cte> viewCtes = Collections.emptyMap(); // the views as WITH queries
-  private boolean usedView; // the statement being planned reads a view: its plan is not cached
+
+  // The statement being planned reads a view: its plan is not cached. A parser belongs to one
+  // session, so this is never shared between threads, whatever the volatile fields suggest.
+  @SuppressFBWarnings(
+      value = {"AT_NONATOMIC_OPERATIONS_ON_SHARED_VARIABLE", "AT_STALE_THREAD_WRITE_OF_PRIMITIVE"},
+      justification = "Confined to the session's thread")
+  private boolean usedView;
 
   /** This session's views; an immutable snapshot, for undoing CREATE and DROP VIEW. */
   Map<String, WithItem<?>> views() {
@@ -9143,6 +9150,9 @@ class QueryParser {
     net.sf.jsqlparser.util.deparser.ExpressionDeParser text =
         new net.sf.jsqlparser.util.deparser.ExpressionDeParser() {
           @Override
+          @SuppressFBWarnings(
+              value = "EI_EXPOSE_REP",
+              justification = "A deparser's visit returns the builder it appends to")
           public <S> StringBuilder visit(Function f, S context) {
             // written into the text only: the parsed statement is cached and shared
             net.sf.jsqlparser.expression.operators.relational.NamedExpressionList<?> named =
