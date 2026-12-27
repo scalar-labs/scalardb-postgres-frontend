@@ -102,6 +102,12 @@ public class HelpersTest {
         Arguments.of(new UnsupportedOperationException("DB-CORE-10143: no encryption"), "0A000"),
         Arguments.of(new UnsupportedOperationException("DB-CORE-10152: no ABAC"), "0A000"),
         Arguments.of(new IllegalArgumentException("DB-CORE-10106: scan of own writes"), "0A000"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10159: fine TIME"), "0A000"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10161: fine TIMESTAMP"), "0A000"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10163: fine TIMESTAMPTZ"), "0A000"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10158: DATE range"), "22008"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10160: TIMESTAMP range"), "22008"),
+        Arguments.of(new IllegalArgumentException("DB-CORE-10162: TIMESTAMPTZ range"), "22008"),
         Arguments.of(new RuntimeException("DB-CORE-10026: bad escape"), "22025"),
         Arguments.of(new RuntimeException("DB-CORE-10211: read only"), "25006"),
         Arguments.of(new RuntimeException("DB-CORE-10020: bad key"), "22023"),
@@ -113,6 +119,12 @@ public class HelpersTest {
         Arguments.of(new CrudConflictException("conflict", "tx"), "40001"),
         Arguments.of(new CommitConflictException("conflict", "tx"), "40001"),
         Arguments.of(new UnknownTransactionStatusException("unknown", "tx"), "40003"),
+        Arguments.of(unknown("DB-CORE-40005: one-phase", "22001"), "22001"),
+        Arguments.of(unknown("DB-CORE-40005: one-phase", "23514"), "23514"),
+        // the connection was lost, or it was not a one-phase commit: it may have committed
+        Arguments.of(unknown("DB-CORE-40005: one-phase", "08006"), "40003"),
+        Arguments.of(unknown("DB-CORE-40005: one-phase", null), "40003"),
+        Arguments.of(unknown("DB-CORE-40000: commit state", "22001"), "40003"),
         Arguments.of(new ArithmeticException("/ by zero"), "22012"),
         Arguments.of(new ArithmeticException("Overflow"), "22003"),
         Arguments.of(new DateTimeException("bad date"), "22007"),
@@ -124,6 +136,11 @@ public class HelpersTest {
             new IllegalStateException("vendor", new SQLException("other", "HY000")), "XX000"),
         Arguments.of(new IllegalArgumentException("Unsupported statement"), "42601"),
         Arguments.of(new IllegalStateException("metadata read failed"), "XX000"));
+  }
+
+  private static UnknownTransactionStatusException unknown(String message, String state) {
+    return new UnknownTransactionStatusException(
+        message, new IllegalStateException(new SQLException("database", state)), "tx");
   }
 
   @ParameterizedTest
