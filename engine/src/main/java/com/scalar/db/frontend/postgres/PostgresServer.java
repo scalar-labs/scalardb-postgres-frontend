@@ -1701,6 +1701,14 @@ public final class PostgresServer implements AutoCloseable {
     if (m.contains("DB-CORE-10106")) {
       return "0A000"; // feature_not_supported
     }
+    // core reading a date or time it cannot hold, which only another client can have stored (an
+    // imported table's microseconds, or a year outside 1000 to 9999)
+    if (m.contains("DB-CORE-10159") || m.contains("DB-CORE-10161") || m.contains("DB-CORE-10163")) {
+      return "0A000"; // feature_not_supported, as when a client writes a fraction this fine
+    }
+    if (m.contains("DB-CORE-10158") || m.contains("DB-CORE-10160") || m.contains("DB-CORE-10162")) {
+      return "22008"; // datetime_field_overflow
+    }
     if (m.contains("DB-CORE-10026")) {
       return "22025"; // invalid_escape_sequence
     }
@@ -1726,6 +1734,14 @@ public final class PostgresServer implements AutoCloseable {
       return "40001"; // serialization_failure: the client may retry
     }
     if (e instanceof UnknownTransactionStatusException) {
+      // core reports every failure of a one-phase commit so, but that commit is one transaction of
+      // the database: one it failed for a value or a constraint (class 22 or 23) applied nothing
+      if (m.startsWith("DB-CORE-40005") && rootCause(e) instanceof java.sql.SQLException) {
+        String state = ((java.sql.SQLException) rootCause(e)).getSQLState();
+        if (state != null && state.matches("2[23]...")) {
+          return state;
+        }
+      }
       return "40003"; // statement_completion_unknown
     }
     if (e instanceof ArithmeticException) {
