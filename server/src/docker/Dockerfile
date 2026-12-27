@@ -16,7 +16,7 @@
 # - https://github.com/orgs/scalar-labs/packages/container/package/jre25
 # You can confirm the digest with:
 #   docker buildx imagetools inspect ghcr.io/scalar-labs/jre25:<TAG>
-FROM ghcr.io/scalar-labs/jre25:25.0.5_8.202611200209@sha256:2f153434ef83a32558f62d2dda9bbbdebd8426c774881d5e26c6b5f3896459ab
+FROM ghcr.io/scalar-labs/jre25:25.0.5.1_2.202612240529@sha256:722f69baf6f0818fa49b5c72dc8d1168b02ee53a99454457989310e1698e16b3
 
 # A fixed numeric uid/gid, the one other Scalar server images use, so that a Kubernetes runAsNonRoot
 # check passes without a passwd lookup.

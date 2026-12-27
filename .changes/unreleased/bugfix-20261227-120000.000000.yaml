@@ -1,0 +1,3 @@
+kind: bugfix
+body: 'A write that the backing database rejects for its value or a constraint, such as a string too long for an imported `varchar(5)` column, now fails with the database''s SQLSTATE (`22001`, for example) also when ScalarDB commits in one phase, instead of `40003` (outcome unknown): nothing was applied.'
+time: 2026-12-27T12:00:00.000000+09:00
