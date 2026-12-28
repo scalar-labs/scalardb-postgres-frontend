@@ -21,13 +21,13 @@ setting `search_path`, such as `SET search_path = public, inventory`.
 |----------|-----------|
 | Queries | `SELECT` with joins (inner, left, right, full, cross, natural, `LATERAL`), subqueries, `WITH` and `WITH RECURSIVE`, `UNION`, `INTERSECT`, `EXCEPT`, `GROUP BY`, `HAVING`, window functions, `DISTINCT` and `DISTINCT ON`, `ORDER BY`, `LIMIT` and `OFFSET`, `VALUES` |
 | Writes | `INSERT` (including multi-row `VALUES` and `INSERT ... SELECT`), `UPDATE`, `DELETE`, `INSERT ... ON CONFLICT DO NOTHING` and `DO UPDATE`, `RETURNING`, and `INSERT`, `UPDATE` or `DELETE` inside `WITH` |
-| Tables | `CREATE TABLE`, `DROP TABLE`, `TRUNCATE`, `ALTER TABLE ... ADD COLUMN`, `ALTER TABLE ... RENAME COLUMN`, `CREATE INDEX`, `DROP INDEX` |
+| Tables | `CREATE TABLE`, `DROP TABLE`, `TRUNCATE`, `ALTER TABLE ... ADD COLUMN`, `ALTER TABLE ... RENAME COLUMN`, `ALTER TABLE ... ADD PRIMARY KEY` (on a table created without one in the same session), `CREATE INDEX`, `DROP INDEX` |
 | Schemas | `CREATE SCHEMA`, `DROP SCHEMA` |
 | ScalarDB setup | `CREATE COORDINATOR TABLES`, `DROP COORDINATOR TABLES`, `CREATE FRONTEND METADATA TABLES` |
 | Transactions | `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SET TRANSACTION`, read-only transactions |
 | Users and privileges | `CREATE USER`, `CREATE ROLE`, `ALTER USER`, `ALTER ROLE`, `DROP USER`, `DROP ROLE`, `GRANT`, `REVOKE`, with ScalarDB Cluster authentication enabled. For details, see [Security](security.md). |
 | Session | `SET`, `SET LOCAL`, `SHOW`, `RESET`, `DISCARD`, `DEALLOCATE` |
-| Other | `EXPLAIN`, `EXPLAIN ANALYZE`; `VACUUM`, `ANALYZE`, `CLOSE ALL`, `UNLISTEN` and `SELECT pg_advisory_unlock_all()` are accepted and do nothing, so that clients such as Npgsql can reset a pooled connection |
+| Other | `EXPLAIN`, `EXPLAIN ANALYZE`; `VACUUM`, `ANALYZE`, `CLOSE ALL` and `UNLISTEN` are accepted and do nothing, so that clients such as Npgsql can reset a pooled connection |
 
 The following are not supported and fail with an error: `COPY`, views, sequences, cursors (`DECLARE`,
 `FETCH`), `MERGE`, functions and procedures (`CREATE FUNCTION`), triggers, `COMMENT ON`, `LISTEN` and
@@ -94,6 +94,11 @@ The following aggregates are supported: `array_agg`, `avg`, `bool_and`, `bool_or
 The following window functions are supported: `cume_dist`, `dense_rank`, `first_value`, `lag`, `last_value`,
 `lead`, `nth_value`, `ntile`, `percent_rank`, `rank` and `row_number`, and every aggregate above as a window
 function. `RANGE` and `GROUPS` frames with offsets are not supported.
+
+The advisory lock functions `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_xact_lock`,
+`pg_try_advisory_xact_lock`, `pg_advisory_unlock` and `pg_advisory_unlock_all` take exclusive locks that
+hold across every frontend process on the same ScalarDB, kept in the frontend's metadata tables. For their
+limits, see [LIMITATIONS.md](../../LIMITATIONS.md).
 
 Some functions are refused rather than approximated, because their results depend on rules that the frontend
 has not ported: `regexp_replace` and the other regular-expression functions that return what matched,

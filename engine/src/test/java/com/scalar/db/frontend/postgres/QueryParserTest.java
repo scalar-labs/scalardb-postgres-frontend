@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1906,6 +1908,112 @@ public class QueryParserTest {
   }
 
   @Test
+  public void pgNamespace_ConnectedNamespaceWithoutTables_ShouldBeListedAsPublic()
+      throws Exception {
+    // ScalarDB 3.x's JDBC admin lists only namespaces with tables; Flyway looks for its schema in
+    // pg_namespace and, not finding it, tries to create it (#48)
+    when(admin.getNamespaceNames()).thenReturn(Collections.emptySet());
+    when(admin.getNamespaceTableNames(NS)).thenReturn(Collections.emptySet());
+    String sql = "SELECT count(*) AS n FROM pg_catalog.pg_namespace WHERE nspname = 'public'";
+    when(admin.namespaceExists(NS)).thenReturn(true);
+    assertThat(new QueryParser(admin, NS).parse(sql).execute(transaction))
+        .containsExactly(map("n", 1L));
+    when(admin.namespaceExists(NS)).thenReturn(false);
+    assertThat(new QueryParser(admin, NS).parse(sql).execute(transaction))
+        .containsExactly(map("n", 0L));
+  }
+
+  @Test
+  public void parse_CreateTableWithPartitionKey_ShouldTakeTheRestOfThePrimaryKeyAsClusteringKey()
+      throws Exception {
+    // {table, its key declaration, partition key, clustering key}: without clustering_key, the
+    // primary key columns that partition_key leaves out (#50)
+    String[][] cases = {
+      {"k1", "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))", "a", "b"},
+      {"k2", "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'a')", "a", "b"},
+      {
+        "k3",
+        "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'a, b')",
+        "a,b",
+        ""
+      },
+      {
+        "k4",
+        "(a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+            + " WITH (partition_key = 'a, b', clustering_key = '')",
+        "a,b",
+        ""
+      },
+      {
+        "k5",
+        "(a TEXT, b TEXT, c TEXT, v TEXT, PRIMARY KEY (a, b, c)) WITH (partition_key = 'a, b')",
+        "a,b",
+        "c"
+      },
+      {
+        "k6",
+        "(a TEXT, b TEXT, c TEXT, v TEXT, PRIMARY KEY (a, b, c))"
+            + " WITH (partition_key = 'a, b', clustering_key = 'c')",
+        "a,b",
+        "c"
+      },
+      {"k7", "(b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b)) WITH (partition_key = 'b')", "b", "a"},
+    };
+    for (String[] c : cases) {
+      parser.parse("CREATE TABLE " + c[0] + " " + c[1]).getDdl().run();
+      org.mockito.ArgumentCaptor<TableMetadata> metadata =
+          org.mockito.ArgumentCaptor.forClass(TableMetadata.class);
+      verify(admin).createTable(eq(NS), eq(c[0]), metadata.capture(), eq(false));
+      assertThat(String.join(",", metadata.getValue().getPartitionKeyNames()))
+          .as(c[1])
+          .isEqualTo(c[2]);
+      assertThat(String.join(",", metadata.getValue().getClusteringKeyNames()))
+          .as(c[1])
+          .isEqualTo(c[3]);
+    }
+  }
+
+  @Test
+  public void parse_CreateTableWithKeysOtherThanPrimaryKey_ShouldFailWith42P16() {
+    // the ScalarDB key would leave out a PRIMARY KEY column, add one, or repeat one
+    for (String sql :
+        new String[] {
+          "CREATE TABLE r1 (b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'b', clustering_key = '')",
+          "CREATE TABLE r2 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a)) WITH (partition_key = 'a, b')",
+          "CREATE TABLE r3 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'a', clustering_key = 'v')",
+          "CREATE TABLE r4 (a TEXT, b TEXT, v TEXT, PRIMARY KEY (a, b))"
+              + " WITH (partition_key = 'a, b', clustering_key = 'b')",
+          "CREATE TABLE r5 (a TEXT, b TEXT, v TEXT) WITH (partition_key = 'a', clustering_key = 'a')",
+        }) {
+      assertThatThrownBy(() -> parser.parse(sql))
+          .as(sql)
+          .isInstanceOfSatisfying(
+              PgException.class, e -> assertThat(e.sqlState()).isEqualTo("42P16"));
+    }
+  }
+
+  @Test
+  public void parse_CreateTableIfNotExistsOnAnExistingTable_ShouldSkipBeforeCheckingIt()
+      throws Exception {
+    // as PostgreSQL: a re-run startup script is not refused for keys the frontend now checks
+    when(admin.tableExists(NS, "t")).thenReturn(true);
+    String bad =
+        " t (b TEXT, a TEXT, v TEXT, PRIMARY KEY (a, b))"
+            + " WITH (partition_key = 'b', clustering_key = '')";
+    Plan plan = parser.parse("CREATE TABLE IF NOT EXISTS" + bad);
+    assertThat(plan.commandTag(0)).isEqualTo("CREATE TABLE");
+    assertThat(plan.notices).containsExactly("relation \"t\" already exists, skipping");
+    plan.getDdl().run();
+    verify(admin, never()).createTable(any(), any(), any(), anyBoolean());
+    // without IF NOT EXISTS the definition is still checked first
+    assertThatThrownBy(() -> parser.parse("CREATE TABLE" + bad))
+        .isInstanceOfSatisfying(
+            PgException.class, e -> assertThat(e.sqlState()).isEqualTo("42P16"));
+  }
+
+  @Test
   public void parse_CreateTable_ShouldBuildMetadataFromKeysAndOptions() throws Exception {
     Plan plan =
         parser.parse(
@@ -1945,9 +2053,9 @@ public class QueryParserTest {
                 .addPartitionKey("id")
                 .build(),
             false); // IF NOT EXISTS is the frontend's: it checks, then creates
-    assertThatThrownBy(() -> parser.parse("CREATE TABLE nokey (id int, name text)"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("PRIMARY KEY");
+    // without a key, kept in the session until ALTER TABLE ... ADD PRIMARY KEY (ColumnDefaultTest)
+    assertThat(parser.parse("CREATE TABLE nokey (id int, name text)").notices)
+        .anyMatch(n -> n.contains("has no primary key"));
     assertThatThrownBy(
             () ->
                 parser
@@ -2047,6 +2155,27 @@ public class QueryParserTest {
   }
 
   @Test
+  public void parse_CreateSchemaThatExists_ShouldFailWith42P06() throws Exception {
+    doThrow(new IllegalArgumentException("DB-CORE-10050: The namespace already exists"))
+        .when(admin)
+        .createNamespace(NS, false);
+    // a refusal of an existing namespace that is not "already exists", such as Cluster's
+    // privilege check, is passed on as it was
+    doThrow(new IllegalArgumentException("DB-AUTH-10000: permission denied"))
+        .when(admin)
+        .createNamespace("other", false);
+    when(admin.namespaceExists(any())).thenReturn(true);
+
+    assertThatThrownBy(() -> parser.parse("CREATE SCHEMA public").getDdl().run())
+        .isInstanceOf(PgException.Argument.class)
+        .hasMessage("schema \"public\" already exists")
+        .satisfies(e -> assertThat(((PgException) e).sqlState()).isEqualTo("42P06"));
+    assertThatThrownBy(() -> parser.parse("CREATE SCHEMA other").getDdl().run())
+        .hasMessage("DB-AUTH-10000: permission denied")
+        .isNotInstanceOf(PgException.class);
+  }
+
+  @Test
   public void parse_OtherDdl_ShouldCallAdmin() throws Exception {
     when(admin.getNamespaceTableNames(NS)).thenReturn(Collections.singleton("t"));
     when(admin.namespaceExists(NS)).thenReturn(true);
@@ -2060,6 +2189,15 @@ public class QueryParserTest {
     parser.parse("ALTER TABLE t ADD COLUMN note text, ADD flag boolean").getDdl().run();
     verify(admin).addNewColumnToTable(NS, "t", "note", DataType.TEXT);
     verify(admin).addNewColumnToTable(NS, "t", "flag", DataType.BOOLEAN);
+    // keywords that PostgreSQL takes as names there, which JSQLParser alone refuses
+    parser
+        .parse("ALTER TABLE t ADD COLUMN comment text, ADD COLUMN IF NOT EXISTS Set int")
+        .getDdl()
+        .run();
+    verify(admin).addNewColumnToTable(NS, "t", "comment", DataType.TEXT);
+    verify(admin).addNewColumnToTable(NS, "t", "set", DataType.INT);
+    parser.parse("ALTER TABLE t RENAME COLUMN name TO text").getDdl().run();
+    verify(admin).renameColumn(NS, "t", "name", "text");
     parser.parse("TRUNCATE t").getDdl().run();
     verify(admin).truncateTable(NS, "t");
     parser.parse("DROP TABLE IF EXISTS ns.t").getDdl().run();
@@ -2674,13 +2812,9 @@ public class QueryParserTest {
         .anyMatch(n -> n.startsWith("identity on column \"g\""))
         .anyMatch(n -> n.contains("UNIQUE (v, u)"));
     assertThat(plan.notices).hasSize(5);
-    // any other default would be lost: an omitted column reads NULL, so it is refused
-    assertThatThrownBy(
-            () -> parser.parse("CREATE TABLE d (id INT, v INT DEFAULT 7, PRIMARY KEY (id))"))
-        .hasMessageContaining("DEFAULT on column \"v\"");
-    assertThatThrownBy(
-            () -> parser.parse("CREATE TABLE d (id INT, w TEXT DEFAULT 'null', PRIMARY KEY (id))"))
-        .hasMessageContaining("DEFAULT on column \"w\"");
+    // on a new column, the existing rows would read NULL rather than the default: refused
+    assertThatThrownBy(() -> parser.parse("ALTER TABLE t ADD COLUMN v INT DEFAULT 7"))
+        .hasMessageContaining("DEFAULT on new column \"v\"");
     plan.getDdl().run();
     org.mockito.ArgumentCaptor<TableMetadata> metadata =
         org.mockito.ArgumentCaptor.forClass(TableMetadata.class);
@@ -3520,6 +3654,104 @@ public class QueryParserTest {
     verify(transaction, times(2)).batch(batches.capture());
     assertThat(batches.getAllValues().get(0)).hasSize(16).allMatch(o -> o instanceof Get);
     assertThat(batches.getAllValues().get(1)).hasSize(24);
+  }
+
+  @Test
+  public void execute_KeylessWriteOnQuotedMixedCaseKey_ShouldWriteByTheKey() throws Exception {
+    // #45: the read behind a write without a key condition named the key "Id" unquoted, as id
+    for (String key : new String[] {"Id", "ID"}) {
+      TableMetadata mc =
+          TableMetadata.newBuilder()
+              .addColumn(key, DataType.INT)
+              .addColumn("Name", DataType.TEXT)
+              .addPartitionKey(key)
+              .build();
+      String table = key.equals("Id") ? "mc_a" : "mc_c"; // the parser caches metadata per table
+      when(admin.getTableMetadata(NS, table)).thenReturn(mc);
+      Map<String, Column<?>> columns = new LinkedHashMap<>();
+      columns.put(key, IntColumn.of(key, 1));
+      columns.put("Name", TextColumn.of("Name", "x"));
+      when(transaction.scan(any())).thenReturn(List.of(new ResultImpl(columns, mc)));
+      String k = "\"" + key + "\"";
+
+      for (String sql :
+          new String[] {
+            "UPDATE " + table + " SET \"Name\" = 'y' WHERE \"Name\" = 'x'",
+            "UPDATE " + table + " AS c SET \"Name\" = 'y' WHERE c.\"Name\" = 'x'",
+            "UPDATE " + table + " SET \"Name\" = 'z' RETURNING " + k,
+            "DELETE FROM " + table + " WHERE \"Name\" = 'x'",
+            "DELETE FROM " + table + " AS c WHERE c.\"Name\" = 'x'"
+          }) {
+        org.mockito.Mockito.clearInvocations(transaction);
+        when(transaction.scan(any())).thenReturn(List.of(new ResultImpl(columns, mc)));
+        parser.parse(sql).execute(transaction);
+        List<com.scalar.db.api.Mutation> written = new ArrayList<>();
+        for (org.mockito.invocation.Invocation i :
+            org.mockito.Mockito.mockingDetails(transaction).getInvocations()) {
+          for (Object a : i.getArguments()) {
+            for (Object o : a instanceof List ? (List<?>) a : List.of(a)) {
+              if (o instanceof com.scalar.db.api.Mutation) {
+                written.add((com.scalar.db.api.Mutation) o);
+              }
+            }
+          }
+        }
+        assertThat(written)
+            .as(sql)
+            .isNotEmpty()
+            .allSatisfy(
+                m ->
+                    assertThat(m.getPartitionKey().getColumns())
+                        .containsExactly(IntColumn.of(key, 1)));
+      }
+    }
+  }
+
+  @Test
+  public void execute_LookupJoinOnRepeatedKeys_ShouldReadEachRecordOncePerBatch() throws Exception {
+    // 40 outer rows joined to only 4 records of a table keyed by one column (many suppliers to
+    // one nation): each batch reads the 4 records once, and every outer row still gets its row
+    TableMetadata k =
+        TableMetadata.newBuilder()
+            .addColumn("id", DataType.BIGINT)
+            .addColumn("label", DataType.TEXT)
+            .addPartitionKey("id")
+            .build();
+    when(admin.getTableMetadata(NS, "k")).thenReturn(k);
+    List<Result> rows = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      rows.add(map(1, i % 4 + 1, "n" + i, 1.0 * i, true));
+    }
+    when(transaction.scan(any())).thenReturn(rows);
+    when(transaction.get(any()))
+        .thenAnswer(
+            invocation -> {
+              long id = invocation.<Get>getArgument(0).getPartitionKey().getBigIntValue(0);
+              Map<String, Column<?>> columns = new LinkedHashMap<>();
+              columns.put("id", BigIntColumn.of("id", id));
+              columns.put("label", TextColumn.of("label", "k" + id));
+              return java.util.Optional.of(new ResultImpl(columns, k));
+            });
+
+    List<Map<String, Object>> out =
+        parser
+            .parse("SELECT a.name, b.label FROM t a JOIN k b ON b.id = a.seq WHERE a.id = 1")
+            .execute(transaction);
+
+    assertThat(out).hasSize(40);
+    for (int i = 0; i < 40; i++) {
+      assertThat(out.get(i))
+          .containsEntry("name", "n" + i)
+          .containsEntry("label", "k" + (i % 4 + 1));
+    }
+    @SuppressWarnings("unchecked")
+    org.mockito.ArgumentCaptor<List<Operation>> batches =
+        org.mockito.ArgumentCaptor.forClass(List.class);
+    verify(transaction, times(2)).batch(batches.capture());
+    for (List<Operation> batch : batches.getAllValues()) {
+      assertThat(batch).hasSize(4).doesNotHaveDuplicates();
+    }
+    verify(transaction, times(8)).get(any());
   }
 
   @Test

@@ -1,0 +1,3 @@
+kind: bugfix
+body: 'An UPDATE or DELETE without a key condition, such as one Entity Framework Core''s ExecuteUpdate or ExecuteDelete sends, no longer fails with 42703 Unknown column when a primary key column''s quoted name is not all lower case, such as "Id". A column with such a name is also found when selected through a parenthesized join without an alias, such as SELECT a."Id" FROM (a JOIN b ON ...). ([#45](https://github.com/scalar-labs/scalardb-postgres-frontend/issues/45))'
+time: 2026-12-18T19:05:00.000000+09:00

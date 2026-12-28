@@ -67,6 +67,99 @@ change, statements on other nodes use the old definition. Set the same value on 
 such as 1 second, makes changes visible quickly, as migration tools need, but makes every node read table
 metadata from the backing database more often: about three reads per table in use per expiry.
 
+## Starting with imported tables
+
+### Data types
+
+An import gives each column a ScalarDB type, and the frontend shows that type, not the one the backing
+database declares. It keeps declarations such as `varchar(20)` only for columns created through the frontend
+([type-encoding.md](../type-encoding.md)). `CREATE FRONTEND METADATA TABLES` does not add them for imported
+columns, and `ALTER COLUMN ... TYPE` is refused. Columns that you add to an imported table through the frontend
+do keep their declared types.
+
+For tables imported from PostgreSQL:
+
+| Column in the database | Clients see |
+|---|---|
+| `smallint`, `integer` | `integer` |
+| `bigint` | `bigint` |
+| `real`, `double precision` | the same |
+| `char(n)`, `varchar(n)`, `text` | `text` |
+| `boolean`, `bytea`, `date`, `time` | the same |
+| `timestamp(p)`, `timestamptz(p)` | `timestamp`, `timestamptz` |
+| `numeric`, `uuid`, `json`, `jsonb`, `timetz`, arrays | ScalarDB refuses to import the table |
+
+Other databases have their own mappings. On Oracle, for example, `NUMBER(p,s)` with a scale and up to 18 digits
+is imported as DOUBLE, so clients see `double precision` and arithmetic on it is not exact.
+
+Check these before you import:
+
+- **Timestamps finer than a millisecond.** The import succeeds, but every query that reads such a value fails
+  (`DB-CORE-10161`, or `DB-CORE-10163` for `timestamptz`), because ScalarDB keeps milliseconds: one such row
+  fails a scan of the whole table. PostgreSQL's `now()` normally produces microseconds. This finds the affected
+  rows:
+
+  ```sql
+  SELECT count(*) FROM orders WHERE created_at <> date_trunc('milliseconds', created_at);
+  ```
+
+  `ALTER TABLE orders ALTER COLUMN created_at TYPE timestamp(3)` (`timestamptz(3)` for a `timestamptz` column),
+  run in PostgreSQL, rounds the stored values and those that other applications write later. It discards the
+  microseconds and locks the table while it runs.
+- **Lengths and ranges.** The frontend does not check the `n` of `varchar(n)` or the range of `smallint`. The
+  database still does, so the write fails there, with the database's own SQLSTATE and message. Inside `BEGIN`,
+  that is at `COMMIT`, not at the statement.
+- **`char(n)`.** Clients see `text`, so the padding spaces appear in results and count in comparisons:
+  in a `char(5)` column holding `ab`, `SELECT c = 'ab'` is false.
+
+### Text collation
+
+ScalarDB compares text in Unicode code point order. ScalarDB 3.20.2 and later declare a binary collation on
+every TEXT column that they create, so their tables match. A table imported into ScalarDB keeps its columns'
+collation, as does a table created before 3.20.2 or with `scalar.db.jdbc.column_collation.enabled=false`. Most
+databases' default collations order text differently, and on MySQL, MariaDB and SQL Server they also treat
+`a` and `A` as equal. The frontend refuses to start on such a column, because the database and ScalarDB would
+answer the same query differently (see [LIMITATIONS.md](../../LIMITATIONS.md)).
+
+When it refuses, the frontend logs at the `ERROR` level, for each problem, the statement or step that fixes
+it. It runs none of them. Before you run them, consider these effects:
+
+- Other applications that use the same tables then see code point order, and on MySQL, MariaDB and SQL Server
+  case-sensitive and accent-sensitive comparisons: `WHERE name = 'smith'` no longer finds `'Smith'`.
+- Changing a column takes a lock on the table for the duration. Run it in a maintenance window.
+- Converting to a binary collation never creates duplicate keys, because binary equality is stricter than
+  any other collation's. You can convert back with the same statement and the old collation.
+
+What to do, by database:
+
+| Database | What the log shows | Notes |
+|---|---|---|
+| PostgreSQL | `ALTER TABLE ... ALTER COLUMN ... TYPE <same type> COLLATE "C"` | Rebuilds the column's indexes. Fails if a view depends on the column, as a ScalarDB virtual table does on its sources: drop the view, run the statement, and create the view again from its saved definition (`pg_get_viewdef`). |
+| MySQL, MariaDB | `ALTER TABLE ... MODIFY <column> <same type> CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin <same nullability>`; `utf8mb4_nopad_bin` on MariaDB | Copies the table. A `utf8mb3` key column longer than 768 characters exceeds the 3,072-byte index limit as `utf8mb4`. |
+| SQL Server | The collation to declare, `Latin1_General_100_BIN2_UTF8` | Drop the primary key, indexes and foreign keys on the column, run `ALTER TABLE ... ALTER COLUMN <column> <same type> COLLATE Latin1_General_100_BIN2_UTF8 <same nullability>`, and recreate them. |
+| Oracle | `-Duser.language=en` when a column follows the session's sort | The Oracle driver sets the session's `NLS_SORT` from the JVM's locale. Start the frontend with an English locale and the columns sort as `BINARY`, without a table change. A column declared with its own collation needs `MAX_STRING_SIZE=EXTENDED` and `ALTER TABLE ... MODIFY <column> COLLATE BINARY`. |
+| SQLite | The collation to declare, `BINARY` | SQLite cannot alter a column: create the table again with `COLLATE BINARY`, copy the rows, and rename it. |
+
+For a MySQL or MariaDB column the log marks as not plain, one with a default, a generation expression, a
+comment or an extra attribute, declare the collation by hand: `MODIFY` restates the whole column, and the
+frontend does not write one that could drop an attribute. The same holds on any database for a namespace,
+table or column whose name has characters other than letters, digits, `_` and `$`: write that statement by
+hand, quoting the name as the database requires.
+
+Some problems are database-wide, and no table change fixes them. The frontend then lists no column statements: fix the database, restart, and it lists the columns that still need a change.
+
+- PostgreSQL: an encoding other than `UTF8`. Create a database with `ENCODING 'UTF8'` and reload the data.
+- SQL Server: a default collation that is not UTF-8. ScalarDB sends text in the database's code page, so
+  characters outside it become `?` whatever the column's collation. Change it with `ALTER DATABASE ... COLLATE
+  Latin1_General_100_CI_AS_SC_UTF8`, which needs exclusive access to the database.
+- Oracle: a database character set other than `AL32UTF8`. Migrate the character set.
+- Db2: a database collation other than `IDENTITY`. Create the database again with `IDENTITY` and reload the
+  data.
+
+If you cannot change the tables yet, set `scalar.db.postgres.backend_collation_check=false`. The frontend then
+starts, and queries that compare text in those columns by range, by sort order or, on case-insensitive
+collations, by equality can return wrong results.
+
 ## Upgrading
 
 The first time that you enable the frontend, connect as a superuser once and run `CREATE FRONTEND METADATA
@@ -131,7 +224,7 @@ A query that does not fix a table's partition key needs a cross-partition scan. 
 
 ### A statement fails with DB-CORE-10106
 
-The transaction scanned records that it had already written. Read by primary key, read before writing, or use
+The error has SQLSTATE `0A000` (feature not supported). The transaction scanned records that it had already written. Read by primary key, read before writing, or use
 `RETURNING`. For details, see [Transactions](transactions.md#reading-rows-that-the-transaction-wrote).
 
 ### A new column is missing, or an insert into it fails

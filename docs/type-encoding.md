@@ -45,15 +45,19 @@ two properties.
 |---|---|---|---|
 | `full_table_name` | TEXT | partition | `namespace.table`, as in ScalarDB's metadata table |
 | `column_name` | TEXT | clustering | the column's name, the same in ScalarDB and to clients |
-| `sql_type` | TEXT | | `NUMERIC`, `VARCHAR`, `CHAR`, `SMALLINT`, `JSON`, `JSONB`, `UUID`, `TIMESTAMP` or `TIMESTAMPTZ` |
+| `sql_type` | TEXT | | `NUMERIC`, `VARCHAR`, `CHAR`, `SMALLINT`, `JSON`, `JSONB`, `UUID`, `TIMESTAMP`, `TIMESTAMPTZ`, or `NATIVE` for a row that holds only a default |
 | `type_precision` | INT | | NUMERIC digits, null for NUMERIC without a precision; TIMESTAMP fraction digits |
 | `type_scale` | INT | | NUMERIC scale; null when `type_precision` is |
 | `type_length` | INT | | n of `VARCHAR(n)` and `CHAR(n)` |
 | `encoding` | TEXT | | how the value is stored, below |
 | `data_type` | TEXT | | the ScalarDB type the encoding needs: `BIGINT`, `TEXT`, `INT`, `TIMESTAMP` or `TIMESTAMPTZ` |
 | `created_by` | TEXT | | the DDL statement that wrote the row (frontend bookkeeping, not part of the type) |
+| `column_default` | TEXT | | the column's `DEFAULT` expression as written (`now()`, `'x'`), null for none; added to an existing table by `CREATE FRONTEND METADATA TABLES` |
 
-One row per column with a declared type; a table with none has no rows.
+One row per column with a declared type or a default; a table with neither has no rows. A column with a default
+and a plain ScalarDB type has a `NATIVE` row: `encoding` and `data_type` are its ScalarDB type, and the other
+type columns are null. A frontend without defaults does not know `NATIVE`, so it refuses writes to the column
+rather than leaving out its default.
 
 | Declared | `sql_type` | `encoding` | `data_type` | Value stored |
 |---|---|---|---|---|

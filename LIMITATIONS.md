@@ -83,7 +83,6 @@ at the end of this section.
   | `pg_policy`, `pg_policies` | no row-level security |
   | `pg_inherits` | no table inheritance or partitions |
   | `pg_enum`, `pg_range` | no enum or range types |
-  | `pg_attrdef` | no column defaults |
   | `pg_sequence`, `pg_sequences` | no sequences |
   | `pg_extension`, `pg_available_extensions` | no extensions |
   | `pg_publication`, `pg_publication_rel`, `pg_publication_namespace`, `pg_subscription` | no replication |
@@ -132,8 +131,11 @@ at the end of this section.
 - **Large sorts and aggregations run in the frontend's memory.** A query that sorts or groups a
   very large table without a key holds all its rows in the frontend.
 - **Inside a transaction, a query that scans rows the transaction already wrote fails**
-  (`DB-CORE-10106`). This is a ScalarDB limitation; reads by primary key work.
-- **DDL inside a transaction takes effect at once** and is not undone by `ROLLBACK`.
+  (`DB-CORE-10106`, SQLSTATE `0A000`). This is a ScalarDB limitation; reads by primary key work.
+- **DDL inside a transaction takes effect at once** and is not undone by `ROLLBACK`. A migration tool
+  that relies on transactional DDL, as Flyway does on PostgreSQL, keeps no record of a migration that
+  failed halfway, while its DDL stays: the DDL is undone by hand before the migration runs again
+  (`docs/user/clients.md`).
 - **DDL on an existing table takes effect only when ScalarDB's table metadata cache expires.** ScalarDB
   caches table metadata for `scalar.db.metadata.cache_expiration_time_secs` (60 s by default) and does
   not refresh it after DDL, so for that long after `ALTER TABLE`, `DROP TABLE` or an index change,
@@ -159,9 +161,27 @@ at the end of this section.
   updates the rows in, and it often fails too. `ON CONFLICT DO UPDATE SET` on a key column is
   refused.
 - **Constraints other than the primary key are not enforced.** `NOT NULL` on non-key columns,
-  `UNIQUE`, `CHECK`, `REFERENCES` and `DEFAULT` are accepted by `CREATE TABLE` with a `NOTICE`
-  (visible in psql and as a driver warning) and then ignored: violating rows are stored, and an
-  omitted column with a `DEFAULT` reads `NULL`. `serial` columns do not generate values.
+  `UNIQUE`, `CHECK` and `REFERENCES` are accepted by `CREATE TABLE` with a `NOTICE`
+  (visible in psql and as a driver warning) and then ignored: violating rows are stored.
+  `serial` columns do not generate values.
+- **Column defaults are kept by the frontend.** A `DEFAULT` in `CREATE TABLE` is recorded, as
+  written, in the column's row of `scalardb_postgres_frontend.column_types`, and `INSERT` (also
+  `INSERT ... SELECT`, `ON CONFLICT` and `MERGE`) and `SET col = DEFAULT` evaluate it for each row.
+  It must be an expression without columns or subqueries, such as a constant or `now()`, and it
+  is shown as written by `information_schema.columns.column_default` and `pg_get_expr` (PostgreSQL
+  adds casts, as `'x'::text`). Other ScalarDB clients do not see defaults, and a frontend release
+  without them leaves such a column unwritable rather than filling it with `NULL`. A deployment
+  whose metadata table predates defaults runs `CREATE FRONTEND METADATA TABLES` again to add its
+  `column_default` column, and then restarts every frontend process before declaring one.
+  ScalarDB caches table metadata (`scalar.db.metadata.cache_expiration_time_secs`, 60 seconds by
+  default, never expiring with `-1`), and until a process sees the new column it refuses
+  `CREATE TABLE` with a `DEFAULT` and inserts `NULL`, without an error, where a default belongs.
+- **A table without a primary key lasts only until its session adds one.** ScalarDB tables need a
+  key, so `CREATE TABLE` without one is kept in the session, with a `NOTICE`, and created when
+  `ALTER TABLE ... ADD PRIMARY KEY` names its key, as Flyway creates its history table. Until then
+  other sessions do not see it, any statement on it in its session fails with `0A000`, and it is
+  gone when the session ends;
+  `DROP TABLE` drops it. `ADD PRIMARY KEY` on a table that exists is refused (`0A000`).
 - **Declared types are recorded in the frontend's metadata table** (`docs/type-encoding.md`): `CHAR(n)`,
   `VARCHAR(n)`, `SMALLINT`, `NUMERIC`, `JSON`, `JSONB` and `UUID` keep their declaration and PostgreSQL's rules for it
   (`amount NUMERIC(10,2)` is a ScalarDB `BIGINT` column `amount` holding cents, and a row in
@@ -274,8 +294,8 @@ at the end of this section.
   statement reads or writes elsewhere (PostgreSQL runs them on one snapshot, so the rest of the
   statement would see the table unmodified; here they run first, in the statement's transaction),
   an expression index (`CREATE INDEX ... ON t (lower(name))`),
-  a column `DEFAULT` other than `DEFAULT NULL` (an omitted column always reads NULL here, so the
-  default would be lost silently), and a comparison of a text column with a number (`name = 1`),
+  a `DEFAULT` other than `DEFAULT NULL` on a column that `ALTER TABLE ... ADD COLUMN` adds (the
+  existing rows would read NULL rather than the default), and a comparison of a text column with a number (`name = 1`),
   which PostgreSQL rejects too.
   `CREATE UNIQUE INDEX` and a partial index (`... WHERE ...`) are created as plain indexes with a
   `NOTICE`: uniqueness is not enforced and the `WHERE` is not kept.
@@ -289,6 +309,17 @@ at the end of this section.
   PostgreSQL, unless it is a custom dotted name such as `myapp.x`.
 - **`SELECT ... FOR UPDATE` / `FOR SHARE` take no lock.** ScalarDB is optimistic: the statement
   is accepted, and a concurrent writer is found out at commit time (`40001`), not blocked.
+- **Advisory locks are exclusive locks in a table, with a lease.** `pg_advisory_lock`,
+  `pg_try_advisory_lock`, their `_xact` forms, `pg_advisory_unlock` and `pg_advisory_unlock_all` exclude
+  sessions on every frontend process on the same ScalarDB, so that tools such as Flyway can migrate
+  from several instances at once. Each held lock is a row of `scalardb_postgres_frontend.advisory_locks`,
+  which `CREATE FRONTEND METADATA TABLES` creates; until then the functions fail with `55000`. Its
+  process renews the lock every 10 seconds, so a lock whose process stops without releasing it
+  frees itself within 30 seconds, and the processes' clocks must agree to within that. A waiting
+  `pg_advisory_lock` polls rather than queues, and the `_shared` forms are not supported (`0A000`).
+  The sessions of one frontend process hold at most 100 advisory locks together, as it renews them
+  one after another and the last must be renewed within the lease even at about 200 ms a renewal;
+  one more fails with `53200`.
 
 ### Results that can differ without an error
 
@@ -316,18 +347,28 @@ the result is not what PostgreSQL would return.
   does, the winner's table is read with the loser's declared types; the winner's are restored when the
   loser's statement fails, or never, if the frontend stops in between. The fix needs ScalarDB to create
   a table and record its declared types in one step (todo 151).
-- **Text when the backing database's collation is not ScalarDB's.** On MySQL (default
-  `utf8mb4_0900_ai_ci`), or on PostgreSQL databases created with a locale other than `C`, whatever is
-  pushed down follows the database's collation while the same expression evaluated in the frontend
-  follows ScalarDB's, so one query can answer differently depending on the
-  path it takes. With the JDBC storage on PostgreSQL or MySQL, the frontend checks the
-  database's collation at startup and refuses to start on a mismatch, unless
-  `scalar.db.postgres.backend_collation_check=false`; ScalarDB Cluster is not checked.
+- **Text when the backing database's collation is not ScalarDB's.** Where a column does not compare
+  in Unicode code point order, whatever is pushed down follows the column's collation while the same
+  expression evaluated in the frontend follows ScalarDB's, so one query can answer differently
+  depending on the path it takes. ScalarDB 3.20.2 and later declare a binary collation on each TEXT
+  column they create, unless `scalar.db.jdbc.column_collation.enabled=false`; tables created before,
+  imported tables, and database-wide settings such as the encoding are not changed. With the JDBC
+  storage, on any database ScalarDB supports, the frontend reads at startup, through ScalarDB, the
+  database-wide text settings and the collation of every TEXT column of every table, and refuses to
+  start on a mismatch, unless `scalar.db.postgres.backend_collation_check=false`. On SQL Server, the
+  database's default collation must be a UTF-8 one, such as `Latin1_General_100_CI_AS_SC_UTF8`:
+  ScalarDB sends text through its code page, so CP1252, the usual default, loses other characters even
+  in UTF-8 columns, and the frontend refuses it. Not checked: the
+  other storages, multi-storage, ScalarDB Cluster, SQLite's column collations (ScalarDB reads only
+  its encoding), and, with `column_collation.enabled=false`, the database default that later tables
+  get, except on PostgreSQL and MySQL.
   Affected shapes: a range predicate on text (`WHERE name < 'a'`), `ORDER BY`
   on a clustering key, a lookup by text key or secondary index (`WHERE k = 'a'` matches the row `'A'`
   on MySQL), and a `JOIN` whose inner side is such a lookup (`JOIN t ON t.k = s.k` pairs `'a'` with
   `'A'`, while the same join with the sides swapped pairs nothing). Set the backing database up to
-  compare in byte order.
+  compare in byte order: when the frontend refuses, it logs the statements that convert each column,
+  and [Starting with imported tables](docs/user/operations.md#starting-with-imported-tables) explains
+  them.
 - **Reads are per record, not per statement, under `SNAPSHOT`.** A multi-row read next to a
   concurrent writer can see some rows from before that writer's commit and some from after:
   `SELECT sum(balance) FROM accounts` during a transfer can report a total that never existed.

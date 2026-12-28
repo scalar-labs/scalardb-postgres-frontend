@@ -1199,7 +1199,7 @@ final class Catalog {
     empty("pg_inherits", "no table inheritance or partitions");
     empty("pg_enum", "no enum types");
     empty("pg_range", "no range types");
-    empty("pg_attrdef", "no column defaults");
+    empty("pg_attrdef", "rows only for columns with a DEFAULT, which few tables have");
     empty("pg_statistic_ext", "no extended statistics");
     empty("pg_publication", "no publications");
     empty("pg_publication_rel", "no publications");
@@ -1560,6 +1560,7 @@ final class Catalog {
   final String database;
   String user = OWNER; // the connecting user, for current_user
   TypeStore typeStore = TypeStore.NONE; // the declared types of columns
+  AdvisoryLocks advisoryLocks; // the session's, in the rows of typeStore
   boolean
       clusterUsers; // pg_roles lists Cluster's users and roles, and OWNER as a role nobody logs in
 
@@ -1591,6 +1592,7 @@ final class Catalog {
     this.admin = admin;
     this.database = database;
     this.searchPath = Collections.singletonList(database);
+    this.advisoryLocks = new AdvisoryLocks(typeStore, database);
   }
 
   /** The columns of a catalog table, or null if {@code schema.name} is not one. */
@@ -1973,7 +1975,7 @@ final class Catalog {
         new java.util.concurrent.atomic.AtomicBoolean(); // a CancelRequest sets it
     final String database;
     final String user;
-    final String clientAddr;
+    @Nullable final String clientAddr; // null in-process
     final long clientPort;
     final java.time.Instant backendStart = java.time.Instant.now();
     volatile String applicationName = "";
@@ -1983,13 +1985,19 @@ final class Catalog {
     @Nullable volatile java.time.Instant queryStart;
     volatile java.time.Instant stateChange = backendStart;
 
-    Activity(int pid, int secret, String database, String user, java.net.InetSocketAddress client) {
+    Activity(
+        int pid,
+        int secret,
+        String database,
+        String user,
+        @Nullable java.net.InetSocketAddress client) {
       this.pid = pid;
       this.secret = secret;
       this.database = database;
       this.user = user;
-      this.clientAddr = inetText(client.getAddress());
-      this.clientPort = client.getPort();
+      // none in-process: null and -1, as PostgreSQL shows a Unix-socket client
+      this.clientAddr = client == null ? null : inetText(client.getAddress());
+      this.clientPort = client == null ? -1 : client.getPort();
     }
 
     /** A query starts: active, in a transaction of its own unless one is open. */
@@ -2326,7 +2334,13 @@ final class Catalog {
     }
     Map<String, Boolean> grantees = acls != Acls.NONE ? grantees() : Collections.emptyMap();
     long oid = FIRST_USER_OID;
-    for (String namespace : new TreeSet<>(admin.getNamespaceNames())) {
+    Set<String> namespaces = new TreeSet<>(admin.getNamespaceNames());
+    if (!namespaces.contains(database) && admin.namespaceExists(database)) {
+      // ScalarDB 3.x's JDBC admin lists only namespaces that have tables: the connected one, which
+      // tools such as Flyway look for in pg_namespace, is there before its first table (#48)
+      namespaces.add(database);
+    }
+    for (String namespace : namespaces) {
       if (namespace.equals("scalardb")
           || namespace.equals("coordinator")
           || namespace.equals(TypeStore.NAMESPACE)) {
@@ -2442,6 +2456,11 @@ final class Catalog {
           long typeOid = declared.encoded() ? declared.oid() : typeOid(type);
           long typmod = declared.encoded() ? declared.typmod() : -1L;
           boolean key = keys.contains(column);
+          String columnDefault = declared.columnDefault;
+          if (columnDefault != null) {
+            // pg_get_expr(adbin, adrelid) gives the expression back as written
+            row(t, "pg_catalog.pg_attrdef", oid++, relOid, (long) attnum, columnDefault);
+          }
           long collation = typeCollation(typeOid);
           columnCollations.put(column, collation);
           columnOpclasses.put(column, defaultOpclass(typeOid));
@@ -2456,7 +2475,7 @@ final class Catalog {
                   typeOid,
                   typmod,
                   key,
-                  false,
+                  columnDefault != null,
                   false,
                   collation,
                   "",
@@ -2481,7 +2500,7 @@ final class Catalog {
               key ? "NO" : "YES",
               INTERNAL_TYPE_NAMES.get(typeOid),
               characters ? (Object) (long) declared.length : null,
-              null,
+              columnDefault,
               bounded ? (Object) (long) declared.precision : nativePrecision(typeOid),
               typeOid == 1700 ? (Object) 10L : nativePrecision(typeOid) != null ? 2L : null,
               bounded ? (Object) (long) declared.scale : nativeScale(typeOid),

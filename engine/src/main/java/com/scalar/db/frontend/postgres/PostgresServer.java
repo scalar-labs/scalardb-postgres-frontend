@@ -99,7 +99,8 @@ public final class PostgresServer implements AutoCloseable {
 
   private final DistributedTransactionManager manager;
   private final DistributedTransactionAdmin admin;
-  private final ServerSocket serverSocket;
+  @Nullable private final ServerSocket serverSocket; // null: in-process sessions only (#47)
+  private volatile boolean closed;
   // Open sessions, so that close() ends them too (todo 030)
   private final java.util.Set<Socket> sessions = java.util.concurrent.ConcurrentHashMap.newKeySet();
   @Nullable private volatile Authenticator authenticator;
@@ -141,6 +142,20 @@ public final class PostgresServer implements AutoCloseable {
       DistributedTransactionManager manager, DistributedTransactionAdmin admin, int port)
       throws IOException {
     this(manager, admin, port, null);
+  }
+
+  /**
+   * A server that opens no port: it serves only sessions of this process, which {@link #connect}
+   * opens, as pgJDBC does through {@link InProcessSocketFactory}.
+   *
+   * @param manager the transaction manager sessions run on
+   * @param admin the admin for metadata and DDL
+   */
+  public PostgresServer(DistributedTransactionManager manager, DistributedTransactionAdmin admin) {
+    this.manager = manager;
+    this.admin = admin;
+    this.typeStore = new TypeStore(manager, admin, new java.util.Properties());
+    this.serverSocket = null;
   }
 
   /**
@@ -189,6 +204,11 @@ public final class PostgresServer implements AutoCloseable {
   private volatile int maxScaledPrecision = ColumnType.MAX_SCALED_PRECISION;
   // the declared types of columns, read and written as the frontend itself with authentication
   private volatile TypeStore typeStore;
+
+  /** For tests: the store new sessions use, in place of the one built from the configuration. */
+  void setTypeStore(TypeStore store) {
+    typeStore = store;
+  }
 
   /**
    * Applies the settings that depend on the ScalarDB configuration the manager was created from:
@@ -403,12 +423,14 @@ public final class PostgresServer implements AutoCloseable {
     }
   }
 
+  /** The port listened on, or -1 for a server that opens none. */
   public int getPort() {
-    return serverSocket.getLocalPort();
+    return serverSocket == null ? -1 : serverSocket.getLocalPort();
   }
 
   /** Accepts connections on a daemon thread. */
   public void start() {
+    listening();
     Thread thread = new Thread(this::serve, "postgres-frontend-acceptor");
     thread.setDaemon(true);
     thread.start();
@@ -416,7 +438,11 @@ public final class PostgresServer implements AutoCloseable {
 
   @Override
   public void close() throws IOException {
-    serverSocket.close();
+    closed = true;
+    InProcessSocketFactory.unregister(this);
+    if (serverSocket != null) {
+      serverSocket.close();
+    }
     for (Socket s : sessions) {
       try {
         s.close(); // ends the session; its open transaction is rolled back on the way out
@@ -428,17 +454,10 @@ public final class PostgresServer implements AutoCloseable {
 
   /** Accepts connections on the calling thread until {@link #close} is called. */
   public void serve() {
+    ServerSocket serverSocket = listening();
     while (!serverSocket.isClosed()) {
       try {
-        Socket socket = serverSocket.accept();
-        if (sessions.size() >= maxConnections) {
-          refuse(socket);
-          continue;
-        }
-        sessions.add(socket);
-        Thread thread = new Thread(new Connection(socket), "postgres-frontend-" + socket.getPort());
-        thread.setDaemon(true);
-        thread.start();
+        accept(serverSocket.accept());
       } catch (IOException | RuntimeException e) {
         // the acceptor keeps going: one failed accept must not stop the server
         if (!serverSocket.isClosed()) {
@@ -446,6 +465,50 @@ public final class PostgresServer implements AutoCloseable {
         }
       }
     }
+  }
+
+  private ServerSocket listening() {
+    if (serverSocket == null) {
+      throw new IllegalStateException("This server opens no port: use connect()");
+    }
+    return serverSocket;
+  }
+
+  /**
+   * Opens a session in this process, without the network: the returned socket is connected to a
+   * session the server serves as any other, under the same limit on sessions. It never uses TLS; a
+   * server with an authenticator still asks it for a password, but does not require TLS of it.
+   *
+   * @return the client end of the session
+   * @throws IOException if the server is closed
+   */
+  public Socket connect() throws IOException {
+    if (closed) {
+      throw new java.net.SocketException("The server is closed");
+    }
+    InProcessSocket[] pair = InProcessSocket.pair();
+    accept(pair[1]);
+    return pair[0];
+  }
+
+  /** Serves {@code socket} on a thread of its own, or refuses it over the cap on sessions. */
+  private void accept(Socket socket) throws IOException {
+    boolean admitted;
+    synchronized (sessions) { // one step, as connect() runs it on any thread of the application
+      admitted = sessions.size() < maxConnections && sessions.add(socket);
+    }
+    if (!admitted) {
+      refuse(socket);
+      return;
+    }
+    if (closed) { // close() may have ended the sessions before this one was added
+      sessions.remove(socket);
+      socket.close();
+      return;
+    }
+    Thread thread = new Thread(new Connection(socket), "postgres-frontend-" + socket.getPort());
+    thread.setDaemon(true);
+    thread.start();
   }
 
   /** Refuses a connection over the cap with PostgreSQL's FATAL 53300 and closes it. */
@@ -478,6 +541,7 @@ public final class PostgresServer implements AutoCloseable {
     private DataInputStream in;
     private DataOutputStream out;
     private boolean tls;
+    private final boolean inProcess; // a session of this process, see connect()
     private final Map<String, String> statements = new HashMap<>(); // name -> SQL with $n
     private final Map<String, int[]> parameterTypes = new HashMap<>(); // name -> declared OIDs
     // name -> the $n placeholders its SQL has, counted once at Parse rather than at every Bind
@@ -530,6 +594,7 @@ public final class PostgresServer implements AutoCloseable {
       socket.setKeepAlive(true);
       this.socket = socket;
       this.accepted = socket;
+      this.inProcess = socket instanceof InProcessSocket;
       this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
       this.out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
     }
@@ -573,6 +638,9 @@ public final class PostgresServer implements AutoCloseable {
             logger.warn("Rollback on disconnect failed", e);
           }
         }
+        if (processor != null) {
+          processor.closeSession(); // its advisory locks, as PostgreSQL releases them
+        }
         sessions.remove(accepted);
         if (activity != null) {
           Catalog.ACTIVITY.remove(activity.pid);
@@ -594,7 +662,7 @@ public final class PostgresServer implements AutoCloseable {
         int code = in.readInt();
         if (code == SSL_REQUEST) {
           SSLContext context = sslContext;
-          if (context == null) {
+          if (context == null || inProcess) {
             out.writeByte('N');
             out.flush();
             continue;
@@ -654,7 +722,7 @@ public final class PostgresServer implements AutoCloseable {
         }
         String user = params.getOrDefault("user", "");
         String database = params.getOrDefault("database", user);
-        if (sslRequired() && !tls) {
+        if (sslRequired() && !tls && !inProcess) { // no network to encrypt in-process
           // as PostgreSQL answers a plaintext connection where pg_hba.conf allows only hostssl
           fatal("28000", "no encryption: this server accepts only SSL connections");
           return null;
@@ -1498,6 +1566,7 @@ public final class PostgresServer implements AutoCloseable {
       if (!processor.inTransaction()) {
         closeSuspended();
       }
+      processor.endOfMessage(); // the implicit transaction's advisory locks
       reportSettings(processor);
       char status = processor.isAborted() ? 'E' : processor.inTransaction() ? 'T' : 'I';
       if (activity != null) {
@@ -1696,6 +1765,19 @@ public final class PostgresServer implements AutoCloseable {
         || m.contains("DB-CORE-10152")) {
       return "0A000"; // feature_not_supported
     }
+    // core refusing a scan over records the transaction wrote: a valid statement it cannot run
+    // there, not the syntax error its IllegalArgumentException would otherwise map to (#52)
+    if (m.contains("DB-CORE-10106")) {
+      return "0A000"; // feature_not_supported
+    }
+    // core reading a date or time it cannot hold, which only another client can have stored (an
+    // imported table's microseconds, or a year outside 1000 to 9999)
+    if (m.contains("DB-CORE-10159") || m.contains("DB-CORE-10161") || m.contains("DB-CORE-10163")) {
+      return "0A000"; // feature_not_supported, as when a client writes a fraction this fine
+    }
+    if (m.contains("DB-CORE-10158") || m.contains("DB-CORE-10160") || m.contains("DB-CORE-10162")) {
+      return "22008"; // datetime_field_overflow
+    }
     if (m.contains("DB-CORE-10026")) {
       return "22025"; // invalid_escape_sequence
     }
@@ -1721,6 +1803,14 @@ public final class PostgresServer implements AutoCloseable {
       return "40001"; // serialization_failure: the client may retry
     }
     if (e instanceof UnknownTransactionStatusException) {
+      // core reports every failure of a one-phase commit so, but that commit is one transaction of
+      // the database: one it failed for a value or a constraint (class 22 or 23) applied nothing
+      if (m.startsWith("DB-CORE-40005") && rootCause(e) instanceof java.sql.SQLException) {
+        String state = ((java.sql.SQLException) rootCause(e)).getSQLState();
+        if (state != null && state.matches("2[23]...")) {
+          return state;
+        }
+      }
       return "40003"; // statement_completion_unknown
     }
     if (e instanceof ArithmeticException) {

@@ -3,3 +3,13 @@
 # mssql-jdbc 12.8.2.jre11 is the fixed build (gradle/libs.versions.toml), but its pom.properties says
 # version=12.8.2 without the suffix, so Trivy compares 12.8.2 with the fixed 12.8.2.jre11 and flags it
 CVE-2025-59250
+
+# Go standard library CVEs in /usr/bin/pebble (built with Go 1.27.3), Canonical's service manager in the
+# Scalar managed base image (ghcr.io/scalar-labs/jre25, up to 25.0.5.1_2.202612240529). The image's
+# ENTRYPOINT runs java, so pebble never starts and its net/http code is never reached. Only a rebuilt
+# base image fixes them; each entry expires so that the scan flags them again if none has arrived by then.
+CVE-2026-97044 exp:2027-03-31
+CVE-2026-97048 exp:2027-03-31
+CVE-2026-97049 exp:2027-03-31
+CVE-2026-97050 exp:2027-03-31
+CVE-2026-97053 exp:2027-03-31

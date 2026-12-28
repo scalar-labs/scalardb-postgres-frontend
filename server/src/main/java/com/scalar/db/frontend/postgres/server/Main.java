@@ -1,17 +1,26 @@
 package com.scalar.db.frontend.postgres.server;
 
+import com.scalar.db.api.DistributedStorageAdmin;
 import com.scalar.db.api.DistributedTransactionAdmin;
 import com.scalar.db.api.DistributedTransactionManager;
+import com.scalar.db.api.TableMetadata;
 import com.scalar.db.config.ConfigUtils;
 import com.scalar.db.config.DatabaseConfig;
+import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.frontend.postgres.PostgresServer;
 import com.scalar.db.frontend.postgres.Timing;
+import com.scalar.db.service.StorageFactory;
 import com.scalar.db.service.TransactionFactory;
+import com.scalar.db.storage.jdbc.BackendTextCheck;
+import com.scalar.db.storage.jdbc.JdbcConfig;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -86,57 +95,129 @@ public final class Main {
   }
 
   /**
-   * Refuses to start on a backing database whose text collation is not bytewise, as ScalarDB's
-   * order is: what is pushed down would compare text one way and what the frontend evaluates
-   * another, so one query could answer differently depending on its plan. Checked for the JDBC
-   * storage on PostgreSQL and MySQL; {@code scalar.db.postgres.backend_collation_check=false} skips
-   * it.
+   * Refuses to start on a backing database that does not compare text in Unicode code point order,
+   * as ScalarDB does: what is pushed down would compare text one way and what the frontend
+   * evaluates another, so one query could answer differently depending on its plan. For the JDBC
+   * storage, ScalarDB's own engine for the database reads its database-wide text settings and the
+   * collation of each TEXT column of every table, whichever database it is; a table created later
+   * gets ScalarDB's binary column collation, or with {@code
+   * scalar.db.jdbc.column_collation.enabled=false} the database's default, which is then checked on
+   * PostgreSQL and MySQL. {@code scalar.db.postgres.backend_collation_check=false} skips it.
    */
   static void checkBackendCollation(Properties properties) {
-    String url = properties.getProperty("scalar.db.contact_points", "").trim();
     if ("false"
-            .equalsIgnoreCase(
-                properties.getProperty("scalar.db.postgres.backend_collation_check", "true").trim())
-        || !"jdbc".equalsIgnoreCase(properties.getProperty("scalar.db.storage", "").trim())
-        || !(url.startsWith("jdbc:postgresql:") || url.startsWith("jdbc:mysql:"))) {
-      logger.info("Backend collation not checked (only JDBC storage on PostgreSQL or MySQL)");
+        .equalsIgnoreCase(
+            properties.getProperty("scalar.db.postgres.backend_collation_check", "true").trim())) {
+      logger.info("Backend collation not checked (scalar.db.postgres.backend_collation_check)");
       return;
+    }
+    String storage = properties.getProperty("scalar.db.storage", "").trim();
+    if (!"jdbc".equalsIgnoreCase(storage)) {
+      // ponytail: multi-storage's JDBC storages too, if anyone backs the frontend with it
+      logger.info("Backend collation not checked: only the JDBC storage is (scalar.db.storage)");
+      return;
+    }
+    BackendTextCheck.Report report;
+    try {
+      boolean columnCollations =
+          new JdbcConfig(new DatabaseConfig(properties)).isColumnCollationEnabled();
+      String url = properties.getProperty("scalar.db.contact_points", "").trim();
+      report =
+          BackendTextCheck.check(
+              properties,
+              tables(properties),
+              columnCollations ? null : c -> databaseDefaultProblem(url, c));
+    } catch (java.sql.SQLException
+        | ClassNotFoundException
+        | ExecutionException
+        | RuntimeException e) {
+      logger.warn("Backend collation not checked: {}", e.getMessage());
+      return; // ScalarDB reports a connection problem itself
+    }
+    for (String table : report.unchecked) {
+      logger.warn("Backend collation not checked for {}", table);
+    }
+    if (!report.problems.isEmpty()) {
+      logger.error(
+          "{} text collation problems keep the frontend from starting. These statements and steps"
+              + " fix them; the frontend runs none of them (see {}):\n{}",
+          report.problems.size(),
+          BackendTextCheck.GUIDE,
+          String.join("\n", report.fixes));
+      throw new IllegalStateException(refusal(report.problems));
+    }
+  }
+
+  /**
+   * Every table ScalarDB has, by namespace, with its metadata. Virtual tables are left out: they
+   * are views, whose columns are their source tables', which are checked. A table that cannot be
+   * read is logged as not checked.
+   */
+  private static Map<String, Map<String, TableMetadata>> tables(Properties properties)
+      throws ExecutionException {
+    Map<String, Map<String, TableMetadata>> tables = new TreeMap<>();
+    DistributedStorageAdmin admin = StorageFactory.create(properties).getStorageAdmin();
+    try {
+      for (String namespace : admin.getNamespaceNames()) {
+        Map<String, TableMetadata> metadata = new TreeMap<>();
+        for (String table : admin.getNamespaceTableNames(namespace)) {
+          try {
+            TableMetadata tableMetadata = admin.getTableMetadata(namespace, table);
+            // null: dropped since it was listed
+            if (tableMetadata != null && !admin.getVirtualTableInfo(namespace, table).isPresent()) {
+              metadata.put(table, tableMetadata);
+            }
+          } catch (ExecutionException | RuntimeException e) {
+            logger.warn(
+                "Backend collation not checked for {}.{}: {}", namespace, table, e.getMessage());
+          }
+        }
+        tables.put(namespace, metadata);
+      }
+    } finally {
+      admin.close();
+    }
+    return tables;
+  }
+
+  /** The refusal to start, naming the first few problems. */
+  static String refusal(List<String> problems) {
+    int shown = Math.min(problems.size(), 5);
+    return "The backing database does not compare text in Unicode code point order, as ScalarDB"
+        + " does: text compared by the database and by the frontend would disagree, and a query"
+        + " could answer differently depending on its plan. "
+        + String.join(". ", problems.subList(0, shown))
+        + (problems.size() > shown ? ". And " + (problems.size() - shown) + " more" : "")
+        + ". The log above lists the statements that fix them, and "
+        + BackendTextCheck.GUIDE
+        + " explains each. Or set scalar.db.postgres.backend_collation_check=false to accept"
+        + " the difference (LIMITATIONS.md)";
+  }
+
+  /**
+   * The database default's problem on PostgreSQL and MySQL, which columns get without ScalarDB's
+   * column collation; null when it compares bytewise, or on another database.
+   */
+  @javax.annotation.Nullable private static String databaseDefaultProblem(String url, java.sql.Connection c)
+      throws java.sql.SQLException {
+    if (!(url.startsWith("jdbc:postgresql:") || url.startsWith("jdbc:mysql:"))) {
+      logger.info(
+          "Not checked: the database default collation, which tables created later get with"
+              + " scalar.db.jdbc.column_collation.enabled=false (checked on PostgreSQL and MySQL)");
+      return null;
     }
     boolean postgres = url.startsWith("jdbc:postgresql:");
-    try {
-      // the shaded jar does not register drivers by ServiceLoader; ScalarDB names them, so do we
-      Class.forName(postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
-    } catch (ClassNotFoundException e) {
-      logger.warn("Backend collation not checked: no JDBC driver {}", e.getMessage());
-      return;
-    }
-    String collation;
-    try (java.sql.Connection c =
-            java.sql.DriverManager.getConnection(
-                url,
-                properties.getProperty("scalar.db.username"),
-                properties.getProperty("scalar.db.password"));
-        java.sql.Statement st = c.createStatement();
+    try (java.sql.Statement st = c.createStatement();
         java.sql.ResultSet rs =
             st.executeQuery(
                 postgres
                     ? "SELECT datcollate FROM pg_database WHERE datname = current_database()"
                     : "SELECT @@collation_database")) {
-      if (!rs.next()) {
-        return;
-      }
-      collation = rs.getString(1);
-    } catch (java.sql.SQLException e) {
-      logger.warn("Backend collation not checked: {}", e.getMessage());
-      return; // ScalarDB reports a connection problem itself
-    }
-    String problem = collationProblem(postgres, collation);
-    if (problem != null) {
-      throw new IllegalStateException(problem);
+      return rs.next() ? collationProblem(postgres, rs.getString(1)) : null;
     }
   }
 
-  /** Why a backing database's collation does not match BINARY; null when it does. */
+  /** Why a database default collation is not bytewise; null when it is. */
   @javax.annotation.Nullable static String collationProblem(boolean postgres, @javax.annotation.Nullable String collation) {
     String c = collation == null ? "" : collation.trim();
     boolean bytewise =
@@ -145,19 +226,22 @@ public final class Main {
                 || c.equals("POSIX")
                 || c.equalsIgnoreCase("C.UTF-8")
                 || c.equalsIgnoreCase("C.utf8")
-            // utf8mb4_bin pads spaces ('a' = 'a '), utf8mb4_0900_bin does not
-            : c.equalsIgnoreCase("utf8mb4_0900_bin") || c.equalsIgnoreCase("binary");
+            // utf8mb4_bin pads spaces ('a' = 'a '); utf8mb4_0900_bin (MySQL) and
+            // utf8mb4_nopad_bin (MariaDB) do not
+            : c.equalsIgnoreCase("utf8mb4_0900_bin")
+                || c.equalsIgnoreCase("utf8mb4_nopad_bin")
+                || c.equalsIgnoreCase("binary");
     if (bytewise) {
       return null;
     }
-    return "The backing database's collation is "
+    return "The database default collation is "
         + (c.isEmpty() ? "unknown" : c)
-        + ", but ScalarDB compares text bytewise: text compared by the"
-        + " database and by the frontend would disagree, and a query could answer differently"
-        + " depending on its plan. Create the database with "
-        + (postgres ? "LC_COLLATE 'C' (TEMPLATE template0)" : "COLLATE utf8mb4_0900_bin")
-        + ", or set scalar.db.postgres.backend_collation_check=false to accept the difference"
-        + " (LIMITATIONS.md)";
+        + ", which tables created with scalar.db.jdbc.column_collation.enabled=false get: create"
+        + " the database with "
+        + (postgres
+            ? "LC_COLLATE 'C' (TEMPLATE template0)"
+            : "COLLATE utf8mb4_0900_bin (utf8mb4_nopad_bin on MariaDB)")
+        + ", or enable the column collation";
   }
 
   /**

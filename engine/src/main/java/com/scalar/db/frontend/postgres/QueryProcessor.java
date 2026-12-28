@@ -54,6 +54,9 @@ import javax.annotation.Nullable;
  * and ignored. Not thread-safe.
  */
 public class QueryProcessor {
+  private static final org.slf4j.Logger logger =
+      org.slf4j.LoggerFactory.getLogger(QueryProcessor.class);
+
   private final DistributedTransactionManager manager;
   private final QueryParser parser;
   @Nullable private DistributedTransaction transaction;
@@ -827,6 +830,32 @@ public class QueryProcessor {
   }
 
   /**
+   * The end of a client message that ends with ReadyForQuery (a simple Query, a Sync): outside a
+   * transaction block, the end of the implicit transaction its statements ran in, which releases
+   * their transaction-level advisory locks, as PostgreSQL does.
+   */
+  public void endOfMessage() {
+    if (!inTransaction()) {
+      releaseTransactionLocks();
+    }
+  }
+
+  /** Releases the transaction-level advisory locks. */
+  private void releaseTransactionLocks() {
+    try {
+      parser.advisoryLocks().endTransaction();
+    } catch (com.scalar.db.exception.storage.ExecutionException e) {
+      // a lock left behind is released when its lease runs out
+      logger.warn("Releasing advisory locks failed: {}", e.getMessage());
+    }
+  }
+
+  /** The end of the session: releases what it still holds, such as its advisory locks. */
+  public void closeSession() {
+    parser.advisoryLocks().close();
+  }
+
+  /**
    * Executes a SQL statement and returns all of its rows.
    *
    * @param sql a SQL statement
@@ -848,6 +877,8 @@ public class QueryProcessor {
       return out;
     } catch (Plan.ReadFailure e) {
       throw e.cause();
+    } finally {
+      endOfMessage(); // a call is a message of its own
     }
   }
 
@@ -1048,6 +1079,9 @@ public class QueryProcessor {
         String warning = setting(sql);
         lastCommandTag =
             firstWord(sql).equals("DISCARD") ? "DISCARD " + discarded(sql) : firstWord(sql);
+        if (lastCommandTag.equals("DISCARD ALL")) {
+          parser.advisoryLocks().unlockAll(); // as PostgreSQL's: a pool's reset releases them
+        }
         return warning == null ? new Rows(null, Plan.Cursor.EMPTY) : warning(warning);
       case "SHOW":
         {
@@ -1264,6 +1298,7 @@ public class QueryProcessor {
 
   /** Forgets the transaction and what BEGIN, SET TRANSACTION and, if it rolled back, SET set. */
   private void endTransaction(boolean committed) {
+    releaseTransactionLocks(); // also after a failed COMMIT, and before AND CHAIN's next one
     transaction = null;
     transactionStart = null;
     pending = false;

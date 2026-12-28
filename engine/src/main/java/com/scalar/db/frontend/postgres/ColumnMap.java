@@ -34,6 +34,8 @@ final class ColumnMap {
   private final TableMetadata metadata;
   private final Map<String, ColumnType> types = new HashMap<>();
   private final Set<String> readOnly = new HashSet<>(); // recorded types this frontend cannot read
+  private final Map<String, net.sf.jsqlparser.expression.Expression> defaults =
+      new java.util.concurrent.ConcurrentHashMap<>();
   private final boolean decodes; // some column's stored value differs from the client's
 
   private ColumnMap(
@@ -49,7 +51,7 @@ final class ColumnMap {
       } else if (type.kind == ColumnType.Kind.UNKNOWN_ENCODING) {
         readOnly.add(column);
         type = ColumnType.of(metadata.getColumnDataType(column));
-      } else {
+      } else if (type.encoded()) {
         decodes = true;
       }
       types.put(column, type);
@@ -81,6 +83,28 @@ final class ColumnMap {
           "42703", "column \"" + column + "\" of relation \"" + table + "\" does not exist");
     }
     return type;
+  }
+
+  /** The column's DEFAULT as an expression to evaluate, or NULL without one. */
+  net.sf.jsqlparser.expression.Expression defaultValue(String column) {
+    String text = type(column).columnDefault;
+    if (text == null) {
+      return new net.sf.jsqlparser.expression.NullValue();
+    }
+    return defaults.computeIfAbsent(text, ColumnMap::parseDefault);
+  }
+
+  /** True when the column has a DEFAULT. */
+  boolean hasDefault(String column) {
+    return type(column).columnDefault != null;
+  }
+
+  static net.sf.jsqlparser.expression.Expression parseDefault(String text) {
+    try {
+      return net.sf.jsqlparser.parser.CCJSqlParserUtil.parseExpression(text);
+    } catch (net.sf.jsqlparser.JSQLParserException e) {
+      throw new PgException.Argument("42601", "syntax error in DEFAULT expression: " + text);
+    }
   }
 
   /** Refuses a write to a column this frontend shows but cannot honour. */

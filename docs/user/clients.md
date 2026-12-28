@@ -20,6 +20,44 @@ For example, the JDBC URL for the namespace `sales` is the following:
 jdbc:postgresql://pg.example.com:5432/sales?sslmode=verify-full&sslrootcert=/path/to/ca.pem
 ```
 
+### In the same process
+
+A Java application that embeds the frontend's engine can serve its own pgJDBC connections in its own
+process, without opening a TCP port. No other process can then reach the engine, so the application needs
+no authentication or TLS between itself and the engine. Create the server without a port, register it under
+a name, and name it in the JDBC URL:
+
+```java
+PostgresServer server = new PostgresServer(transactionManager, transactionAdmin);
+server.configure(scalarDbProperties);
+InProcessSocketFactory.register("app", server);
+
+Connection connection = DriverManager.getConnection(
+    "jdbc:postgresql://localhost/sales"
+        + "?socketFactory=com.scalar.db.frontend.postgres.InProcessSocketFactory"
+        + "&inProcessServer=app",
+    "app_user", "");
+```
+
+The host and port in the URL are not used. Connection pools and frameworks such as Spring Data JDBC take
+the same URL. The application builds the ScalarDB properties itself, so it must also set the ones that
+the frontend needs, above all the three `scalar.db.cross_partition_scan` properties; without them, a
+query that does not specify a table's partition key fails. For the list, see
+[ScalarDB properties that matter](configuration.md#scalardb-properties-that-matter).
+
+The following points apply to these sessions:
+
+- Without an authenticator, which is the case with ScalarDB itself rather than ScalarDB Cluster, every
+  session runs with the access of the ScalarDB user that the transaction manager is configured with. With
+  an authenticator that the application sets, sessions log in with a password, as over TCP, but TLS is not
+  required of them, even with `scalar.db.postgres.ssl.require=true`, which applies to TCP clients.
+- The sessions count against `scalar.db.postgres.max_connections`. Cancelling a statement and
+  `pg_stat_activity` work as over TCP; `pg_stat_activity` shows no client address, as PostgreSQL does
+  for a Unix-socket client.
+- `close()` on the server ends its sessions and its registration.
+
+A server created with a port, as the standalone server is, also accepts these sessions once registered.
+
 ## Tested clients
 
 The following drivers, ORMs and tools have been tested against the frontend. Each driver ran a typical
@@ -41,11 +79,12 @@ updating, deleting and running a transaction.
 | Spring Data JDBC, Spring Data JPA (Hibernate 6) and MyBatis 3 (Java) | Work, with primary keys that the application supplies, such as `@GeneratedValue(strategy = GenerationType.UUID)`. Hibernate's `ddl-auto=update` creates tables. See [Reading rows that the transaction wrote](#reading-rows-that-the-transaction-wrote). |
 | Prisma 6 | `prisma db pull` reads the schema. |
 | DBeaver 26 | Browses tables, columns, keys and indexes, and edits rows in the data grid. |
+| Flyway 13 | Migrates, also from several instances at once. A failed migration needs a manual cleanup; see [Schema migrations](#schema-migrations). |
 | BenchBase | Runs TPC-C with two small patches: one for a catalog query, one that reorders two statements to avoid reading rows the transaction wrote. See `bench/tpcc/README.md`. |
 
 pgAdmin and DataGrip have not been tested.
 
-<!-- TODO: Add Flyway or Liquibase once tested. -->
+<!-- TODO: Add Liquibase once tested. -->
 
 ## What to know
 
@@ -61,15 +100,26 @@ For details, see [Transactions](transactions.md#reading-rows-that-the-transactio
 ### Schema migrations
 
 DDL takes effect immediately and is not undone by `ROLLBACK`, so a migration that fails halfway leaves the
-changes made before the failure. ScalarDB caches table metadata, so a migration tool that changes a table and
+changes made before the failure. The rows it wrote are rolled back, but not the tables, columns and indexes
+it created.
+
+Flyway runs each migration in one transaction on PostgreSQL and expects a failure to leave no trace. After a
+migration fails, its DDL is still in effect, but `flyway_schema_history` has no row for it. `flyway repair` finds no failed migration, and `flyway migrate` runs the migration again from
+the start, failing on what is already there, such as `42P07` for a table that exists. To recover, undo the
+migration's DDL by hand, such as with `DROP TABLE`, fix the migration, and run `flyway migrate` again. Writing
+`CREATE TABLE IF NOT EXISTS`, or giving each DDL statement a migration of its own, makes a rerun safe.
+
+ScalarDB caches table metadata, so a migration tool that changes a table and
 then uses it needs `scalar.db.metadata.cache_expiration_time_secs` set to 5 seconds or less; for details, see
-[Configuration](configuration.md#scalardb-properties-that-matter). `ALTER TABLE` supports only `ADD COLUMN` and
-`RENAME COLUMN`.
+[Configuration](configuration.md#scalardb-properties-that-matter). `ALTER TABLE` supports only `ADD COLUMN`,
+`RENAME COLUMN`, and `ADD PRIMARY KEY` on a table created without one in the same session.
 
 ### Generated values and defaults
 
-`serial` columns and column defaults do not generate values. ORMs that rely on the database to assign IDs,
-such as an auto-increment primary key, need the application to supply them instead, for example as UUIDs.
+`serial` columns do not generate values. ORMs that rely on the database to assign IDs, such as an
+auto-increment primary key, need the application to supply them instead, for example as UUIDs. A column
+`DEFAULT` without columns or subqueries in it, such as a constant or `now()`, fills an omitted column, as in
+PostgreSQL.
 
 ### Timestamps
 

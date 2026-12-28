@@ -561,3 +561,5 @@ SELECT "E".* FROM emp AS "E" WHERE id <= 2 ORDER BY 1;
 SELECT * FROM emp AS "E" JOIN dept AS "D" ON "D".id = "E".dept_id WHERE "E".id <= 2 ORDER BY 1;
 -- @ascii_code_points
 SELECT id, ascii(name) AS a, ascii(substring(name from 1 for 1)) AS b, ascii('') AS e, ascii('é') AS u, ascii(NULL) AS n FROM emp WHERE id <= 5 ORDER BY id;
+-- @unnamed_join_quoted_mixed_case_column
+SELECT ja."Id", jb."Id" AS "jbId", "X" FROM ((SELECT 1 AS "Id", 10 AS "X") ja JOIN (SELECT 10 AS y, 7 AS "Id") jb ON ja."X" = jb.y);
